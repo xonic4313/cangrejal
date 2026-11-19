@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Cangrejal</string>
+    <string name="title_activity_main">Cangrejal</string>
+    <string name="package_name">com.cangrejal.santuario</string>
+    <string name="custom_url_scheme">com.cangrejal.santuario</string>
+</resources>

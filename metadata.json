@@ -1,0 +1,6 @@
+{
+  "name": "Cangrejal",
+  "description": "Simulador ecológico de cría de cangrejos: gestiona mareas, alimentación, ciclos de muda y excavación de madrigueras en un estuario costero.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

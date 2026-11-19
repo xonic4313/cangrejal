@@ -1,0 +1,8558 @@
+import { soundEngine } from './audio';
+import {
+  BOND_TIERS,
+  PERSONALITIES,
+  PERSONALITY_INFO,
+  QUEST_TEMPLATES,
+  SPECIES_FAVORITE_FOODS,
+  getBondTier,
+  getBondTierIndex,
+} from './crabTraits';
+import {
+  SHOP_CATALOG,
+  CRAB_NAMES_ES,
+  DAYS_PER_SEASON,
+  DECOR_LABELS,
+  EVOLUTION_TREE,
+  FOOD_LABELS,
+  HABITAT_TIERS,
+  MAP_LEVEL_INFO,
+  SEASON_INFO,
+  SEASON_ORDER,
+  SPECIES_GUIDE,
+  STAGE_LABELS,
+  TERRARIUM_TIDE_LABELS,
+  TERRARIUM_WEATHER_LABELS,
+  TIDE_LABELS,
+  WEATHER_LABELS,
+} from './speciesInfo';
+import type {
+  Burrow,
+  CalciumRock,
+  Crab,
+  CrabLogCategory,
+  CrabLogEntry,
+  CrabRosterEntry,
+  CrabSpecies,
+  DecorItem,
+  DecorKind,
+  EmoteKind,
+  Footprint,
+  GameCounters,
+  MoldPatch,
+  Quest,
+  QuestKind,
+  ShopItemState,
+  EvolutionBranch,
+  EvolutionFocus,
+  EvolutionStats,
+  EvolutionTier,
+  FloatingNote,
+  FoodItem,
+  FoodKind,
+  HabitatTier,
+  HiddenSpot,
+  HudSnapshot,
+  LifeStage,
+  MangroveNode,
+  MapLevel,
+  Particle,
+  PredatorShadow,
+  PredatorSpecies,
+  RainStreak,
+  RewardBottle,
+  SandPellet,
+  SeasonType,
+  SelectedInspect,
+  ShopItemId,
+  TideFind,
+  TideFindKind,
+  TidePhase,
+  ToolId,
+  WaterRipple,
+  WeatherType,
+} from './types';
+
+const CRAB_LOG_STORAGE_KEY = 'cangrejal_crab_log_v1';
+export const SAVE_STORAGE_KEY = 'cangrejal_save_v2';
+const SAVE_VERSION = 2;
+const PASSIVE_CYCLE_SEC = 10;
+
+export function hasSavedGame(): boolean {
+  try {
+    return !!window.localStorage.getItem(SAVE_STORAGE_KEY);
+  } catch {
+    return false;
+  }
+}
+
+export function clearSavedGame() {
+  try {
+    window.localStorage.removeItem(SAVE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export const WORLD_W = 1280;
+export const WORLD_H = 720;
+
+const GRID_COLS = 32;
+const GRID_ROWS = 18;
+const CELL_W = WORLD_W / GRID_COLS;
+const CELL_H = WORLD_H / GRID_ROWS;
+const DAY_DURATION_SEC = 75;
+
+interface MapBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+const LEVEL_BOUNDS: Record<MapLevel, MapBounds> = {
+  1: { minX: 280, maxX: 880, minY: 185, maxY: 548 },
+  2: { minX: 195, maxX: 1095, minY: 112, maxY: 608 },
+  3: { minX: 90, maxX: 1185, minY: 82, maxY: 635 },
+  4: { minX: 54, maxX: 1226, minY: 62, maxY: 654 },
+};
+
+const BURROW_STYLE: Record<
+  CrabSpecies,
+  {
+    moundFill: string;
+    moundStroke: string;
+    chimneyFill: string;
+    pelletFill: string;
+    burstColor: string;
+    moundLabel: string;
+  }
+> = {
+  FIDDLER: {
+    moundFill: '#C2A374',
+    moundStroke: '#6E5332',
+    chimneyFill: '#9B7C53',
+    pelletFill: '#D9C096',
+    burstColor: '#D9C096',
+    moundLabel: 'Montículo dorado con bolitas',
+  },
+  LAND_RED: {
+    moundFill: '#8B5B44',
+    moundStroke: '#4A2B1D',
+    chimneyFill: '#6D4837',
+    pelletFill: '#5E4032',
+    burstColor: '#8B5B44',
+    moundLabel: 'Chimenea de barro rojizo',
+  },
+  HERMIT: {
+    moundFill: '#D4C5AA',
+    moundStroke: '#806E53',
+    chimneyFill: '#B6A589',
+    pelletFill: '#F2ECE1',
+    burstColor: '#E5D8C0',
+    moundLabel: 'Borde de arena con conchilla',
+  },
+  GHOST: {
+    moundFill: '#EADCC2',
+    moundStroke: '#9E8B6A',
+    chimneyFill: '#D9C8A9',
+    pelletFill: '#F4EAD6',
+    burstColor: '#EFE2C8',
+    moundLabel: 'Abanico de arena pálida',
+  },
+  MANGROVE_TREE: {
+    moundFill: '#5B6A47',
+    moundStroke: '#2E3B21',
+    chimneyFill: '#455436',
+    pelletFill: '#7D8E5A',
+    burstColor: '#697A50',
+    moundLabel: 'Montículo de humus y hojarasca',
+  },
+  BLUE_ESTUARY: {
+    moundFill: '#667985',
+    moundStroke: '#364652',
+    chimneyFill: '#51626E',
+    pelletFill: '#8497A3',
+    burstColor: '#768A96',
+    moundLabel: 'Volcán de arcilla azulada',
+  },
+  DECORATOR: {
+    moundFill: '#567D73',
+    moundStroke: '#28453E',
+    chimneyFill: '#3F635A',
+    pelletFill: '#88B8AC',
+    burstColor: '#5EEAD4',
+    moundLabel: 'Camuflaje de esponjas y algas',
+  },
+  COCONUT: {
+    moundFill: '#6A4C3E',
+    moundStroke: '#3B251B',
+    chimneyFill: '#54382B',
+    pelletFill: '#9B755D',
+    burstColor: '#A855F7',
+    moundLabel: 'Guarida de fibras y raíces',
+  },
+};
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function randRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+
+function dist(ax: number, ay: number, bx: number, by: number): number {
+  return Math.hypot(ax - bx, ay - by);
+}
+
+function angleDelta(target: number, current: number): number {
+  let d = (target - current) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function uid(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function nextStage(stage: LifeStage): LifeStage | null {
+  if (stage === 'JUVENIL') return 'SUBADULTO';
+  if (stage === 'SUBADULTO') return 'ADULTO';
+  if (stage === 'ADULTO') return 'REPRODUCTOR';
+  return null;
+}
+
+function stageScale(stage: LifeStage): number {
+  switch (stage) {
+    case 'JUVENIL':
+      return 0.68;
+    case 'SUBADULTO':
+      return 0.88;
+    case 'ADULTO':
+      return 1.1;
+    case 'REPRODUCTOR':
+      return 1.28;
+  }
+}
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const n = parseInt(clean, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function lerpHex(hexA: string, hexB: string, t: number): string {
+  const f = clamp(t, 0, 1);
+  const [r1, g1, b1] = parseHexRgb(hexA);
+  const [r2, g2, b2] = parseHexRgb(hexB);
+  const r = Math.round(r1 + (r2 - r1) * f);
+  const g = Math.round(g1 + (g2 - g1) * f);
+  const b = Math.round(b1 + (b2 - b1) * f);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function parseRgbaTuple(rgba: string): [number, number, number, number] {
+  const nums = rgba.match(/[\d.]+/g);
+  if (!nums || nums.length < 3) return [38, 122, 132, 0.7];
+  return [
+    Number(nums[0]),
+    Number(nums[1]),
+    Number(nums[2]),
+    nums.length >= 4 ? Number(nums[3]) : 1,
+  ];
+}
+
+function lerpRgbaStr(rgbaA: string, rgbaB: string, t: number): string {
+  const f = clamp(t, 0, 1);
+  const [r1, g1, b1, a1] = parseRgbaTuple(rgbaA);
+  const [r2, g2, b2, a2] = parseRgbaTuple(rgbaB);
+  const r = Math.round(r1 + (r2 - r1) * f);
+  const g = Math.round(g1 + (g2 - g1) * f);
+  const b = Math.round(b1 + (b2 - b1) * f);
+  const a = (a1 + (a2 - a1) * f).toFixed(3);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+export class CrabEcosystemEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private terrainCanvas: HTMLCanvasElement;
+  private terrainCtx: CanvasRenderingContext2D;
+
+  private rafId: number | null = null;
+  private lastTimestamp = 0;
+  private paused = true;
+
+  private viewScale = 1;
+  private viewOffsetX = 0;
+  private viewOffsetY = 0;
+  private dpr = 1;
+
+  // Player tool & pointer state
+  public activeTool: ToolId = 'OBSERVE';
+  public activeFoodKind: FoodKind = 'DETRITUS';
+  public activeDecorKind: DecorKind = 'CORAL';
+  private pointerX = WORLD_W * 0.5;
+  private pointerY = WORLD_H * 0.5;
+  private pointerInside = false;
+  private pointerDown = false;
+  private dragMistTimer = 0;
+  private splashSoundCooldown = 0;
+  private shakeTime = 0;
+  private shakeIntensity = 0;
+
+  // Terrain grid
+  private elevation: Float32Array = new Float32Array(GRID_COLS * GRID_ROWS);
+  private moisture: Float32Array = new Float32Array(GRID_COLS * GRID_ROWS);
+  private oxygen: Float32Array = new Float32Array(GRID_COLS * GRID_ROWS);
+  private biofilm: Float32Array = new Float32Array(GRID_COLS * GRID_ROWS);
+  private craters: Float32Array = new Float32Array(GRID_COLS * GRID_ROWS);
+
+  // World entities
+  private crabs: Crab[] = [];
+  private burrows: Burrow[] = [];
+  private hiddenSpots: HiddenSpot[] = [];
+  private foodItems: FoodItem[] = [];
+  private tideFinds: TideFind[] = [];
+  private tideFindSpawnTimer = 9;
+  private rewardBottles: RewardBottle[] = [];
+  private bottleSpawnTimer = 18;
+  private mangroves: MangroveNode[] = [];
+  private calciumRocks: CalciumRock[] = [];
+  private decorItems: DecorItem[] = [];
+  private waterRipples: WaterRipple[] = [];
+  private sandTapRipples: { x: number; y: number; life: number; maxLife: number; color: string }[] = [];
+  private marineFish: { x: number; y: number; vx: number; vy: number; phase: number; size: number }[] = [];
+  private pellets: SandPellet[] = [];
+  private particles: Particle[] = [];
+  private rainStreaks: RainStreak[] = [];
+  private notes: FloatingNote[] = [];
+  private lastWakeX = 0;
+  private lastWakeY = 0;
+  private dragSplashCooldown = 0;
+  private hoveredHint: { x: number; y: number; r: number; label: string; color: string } | null = null;
+  private predator: PredatorShadow = {
+    active: false,
+    species: 'HERON',
+    state: 'CRUISING',
+    targetCrabId: null,
+    x: -200,
+    y: 220,
+    vx: 155,
+    vy: 35,
+    wingPhase: 0,
+    stateTimer: 0,
+    diveAltitude: 1,
+    cooldown: 28,
+  };
+
+  // Cycle, weather, map expansion & Play Store-style dual economy
+  private day = 1;
+  private timeOfDay = 0.08;
+  private tideLevel = 0.16;
+  private weather: WeatherType = 'DESPEJADO';
+  private weatherTimer = 24;
+  private lightningFlash = 0;
+  private mapLevel: MapLevel = 1;
+  private habitatTier: HabitatTier = 1;
+  private prestigeCycles = 0;
+  private evolutionFocus: EvolutionFocus = 'AUTO';
+  private unlockedEvolutionNodes: Set<string> = new Set();
+  private discoveredSpecies: Set<CrabSpecies> = new Set(['FIDDLER', 'LAND_RED', 'HERMIT']);
+  private pendingUnlockSpecies: CrabSpecies | null = null;
+
+  private nacar = 65;
+  private pearls = 10;
+  private passiveHarvestTimer = 0;
+  private passiveNoteTick = 0;
+  private frenzyTimer = 0;
+  private frenzyCooldown = 0;
+  private moltBoostTimer = 0;
+  private moltBoostCooldown = 0;
+  private hasAutoCollector = false;
+  private autoCollectorTimer = 5;
+  private shovelLevel = 1;
+  private hasSprinkler = false;
+  private sprinklerTimer = 0;
+
+  private excavationsDone = 0;
+  private moltsCompleted = 0;
+  private rescuedCount = 0;
+  private selectedId: string | null = null;
+  private selectedType: 'CRAB' | 'BURROW' | null = null;
+  private crabLog: CrabLogEntry[] = [];
+  private victoryReached = false;
+  private freeMode = false;
+  private gameOverReason: string | null = null;
+  private hudThrottle = 0;
+  private nameCounter = 0;
+
+  // Individuality, challenge & quality-of-life systems
+  private footprints: Footprint[] = [];
+  private moldPatches: MoldPatch[] = [];
+  private moldCheckTimer = 6;
+  private quests: Quest[] = [];
+  private happyStreak = 0;
+  private counters: GameCounters = { inspected: 0, petted: 0, carried: 0, fed: 0, misted: 0, cleaned: 0, dug: 0 };
+  public timeScale = 1;
+  private carriedCrabId: string | null = null;
+  private pendingGrab: { crabId: string; startX: number; startY: number; wasSelected: boolean } | null = null;
+  private pointerVX = 0;
+  private pointerVY = 0;
+  private lastPointerT = 0;
+  private locatePing: { x: number; y: number; life: number } | null = null;
+  private autosaveTimer = 20;
+  private gameTime = 0;
+
+  // Touch support (Android): long-press emulates the right-click "guide crab" action
+  private isTouchDevice = false;
+  private longPressTimer = 0;
+  private longPressFired = false;
+  private longPressStart = { x: 0, y: 0 };
+
+  private onHudUpdate: (snapshot: HudSnapshot) => void;
+  private onVictory: (snapshot: HudSnapshot) => void;
+  private onGameOver: (snapshot: HudSnapshot) => void;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    callbacks: {
+      onHudUpdate: (snapshot: HudSnapshot) => void;
+      onVictory: (snapshot: HudSnapshot) => void;
+      onGameOver: (snapshot: HudSnapshot) => void;
+    }
+  ) {
+    this.canvas = canvas;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('No 2D context available');
+    this.ctx = context;
+
+    this.terrainCanvas = document.createElement('canvas');
+    this.terrainCanvas.width = WORLD_W;
+    this.terrainCanvas.height = WORLD_H;
+    const tCtx = this.terrainCanvas.getContext('2d');
+    if (!tCtx) throw new Error('No terrain 2D context');
+    this.terrainCtx = tCtx;
+
+    this.onHudUpdate = callbacks.onHudUpdate;
+    this.onVictory = callbacks.onVictory;
+    this.onGameOver = callbacks.onGameOver;
+
+    this.loadStoredLog();
+    this.resetWorld(false);
+    this.resize();
+  }
+
+  private loadStoredLog() {
+    try {
+      const raw = window.localStorage.getItem(CRAB_LOG_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.crabLog = parsed.slice(0, 120);
+        }
+      }
+    } catch {
+      this.crabLog = [];
+    }
+  }
+
+  private saveStoredLog() {
+    try {
+      window.localStorage.setItem(CRAB_LOG_STORAGE_KEY, JSON.stringify(this.crabLog.slice(0, 120)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  public clearCrabLog() {
+    this.crabLog = [];
+    this.saveStoredLog();
+    this.emitHud();
+  }
+
+  private recordLog(
+    category: CrabLogCategory,
+    title: string,
+    detail: string,
+    species?: CrabSpecies
+  ) {
+    const entry: CrabLogEntry = {
+      id: uid('log'),
+      day: this.day,
+      tidePhase: this.getTidePhase(),
+      category,
+      title,
+      detail,
+      species,
+      timestamp: Date.now(),
+    };
+    this.crabLog = [entry, ...this.crabLog].slice(0, 120);
+    this.saveStoredLog();
+  }
+
+  public resetWorld(recordStart = true, preservePrestige = false) {
+    if (!preservePrestige) {
+      this.habitatTier = 1;
+      this.prestigeCycles = 0;
+      this.evolutionFocus = 'AUTO';
+      this.unlockedEvolutionNodes.clear();
+      this.discoveredSpecies = new Set(['FIDDLER', 'LAND_RED', 'HERMIT']);
+      this.pendingUnlockSpecies = null;
+      this.pearls = 10;
+      this.hasAutoCollector = false;
+    }
+
+    this.day = 1;
+    this.timeOfDay = 0.08;
+    this.tideLevel = 0.16;
+    this.weather = 'DESPEJADO';
+    this.weatherTimer = 22;
+    this.lightningFlash = 0;
+    this.mapLevel = 1;
+
+    this.nacar = 65 + (this.habitatTier - 1) * 20;
+    this.passiveHarvestTimer = 0;
+    this.passiveNoteTick = 0;
+    this.frenzyTimer = 0;
+    this.frenzyCooldown = 0;
+    this.moltBoostTimer = 0;
+    this.moltBoostCooldown = 0;
+    this.autoCollectorTimer = 5;
+    this.shovelLevel = 1;
+    this.hasSprinkler = false;
+    this.sprinklerTimer = 0;
+    this.rewardBottles = [];
+    this.bottleSpawnTimer = 16;
+
+    this.excavationsDone = 0;
+    this.moltsCompleted = 0;
+    this.rescuedCount = 0;
+    this.selectedId = null;
+    this.selectedType = null;
+    this.victoryReached = false;
+    this.freeMode = false;
+    this.gameOverReason = null;
+    this.nameCounter = Math.floor(Math.random() * CRAB_NAMES_ES.length);
+
+    this.footprints = [];
+    this.moldPatches = [];
+    this.moldCheckTimer = 8;
+    this.quests = [];
+    this.happyStreak = 0;
+    this.carriedCrabId = null;
+    this.pendingGrab = null;
+    this.locatePing = null;
+    this.autosaveTimer = 20;
+    if (!preservePrestige) {
+      this.counters = { inspected: 0, petted: 0, carried: 0, fed: 0, misted: 0, cleaned: 0, dug: 0 };
+    }
+
+    this.crabs = [];
+    this.burrows = [];
+    this.hiddenSpots = [];
+    this.foodItems = [];
+    this.tideFinds = [];
+    this.tideFindSpawnTimer = 9;
+    this.mangroves = [];
+    this.calciumRocks = [];
+    this.decorItems = [];
+    this.waterRipples = [];
+    this.sandTapRipples = [];
+    this.marineFish = [];
+    this.pellets = [];
+    this.particles = [];
+    this.rainStreaks = [];
+    this.notes = [];
+    this.splashSoundCooldown = 0;
+    this.dragSplashCooldown = 0;
+    this.hoveredHint = null;
+
+    this.initTerrain();
+    this.paintBaseTerrain();
+
+    const pool = this.getTerrariumPool();
+    for (let i = 0; i < 9; i++) {
+      this.marineFish.push({
+        x: this.isTerrariumMode()
+          ? pool.cx + randRange(-pool.rx * 0.55, pool.rx * 0.55)
+          : randRange(WORLD_W * 0.58, WORLD_W - 40),
+        y: this.isTerrariumMode()
+          ? pool.cy + randRange(-pool.ry * 0.5, pool.ry * 0.5)
+          : randRange(WORLD_H * 0.42, WORLD_H - 36),
+        vx: randRange(-26, 26),
+        vy: randRange(-18, 18),
+        phase: Math.random() * Math.PI * 2,
+        size: randRange(4.2, 6.8),
+      });
+    }
+
+    for (let i = 0; i < 110; i++) {
+      this.rainStreaks.push({
+        x: Math.random() * WORLD_W,
+        y: Math.random() * WORLD_H,
+        len: randRange(14, 28),
+        speed: randRange(520, 760),
+      });
+    }
+
+    this.predator = {
+      active: false,
+      species: 'HERON',
+      state: 'CRUISING',
+      targetCrabId: null,
+      x: -220,
+      y: 220,
+      vx: 165,
+      vy: 30,
+      wingPhase: 0,
+      stateTimer: 0,
+      diveAltitude: 1,
+      cooldown: 28,
+    };
+
+    this.initTerrain();
+    this.paintBaseTerrain();
+
+    // Initial mangroves inside starter captive enclosure
+    const mangrovePositions = [
+      { x: 325, y: 245, mat: 0.9 },
+      { x: 410, y: 225, mat: 0.82 },
+      { x: 335, y: 420, mat: 0.86 },
+    ];
+    for (const mp of mangrovePositions) {
+      this.mangroves.push({
+        id: uid('mng'),
+        x: mp.x,
+        y: mp.y,
+        maturity: mp.mat,
+        swayOffset: Math.random() * Math.PI * 2,
+        leafDropTimer: randRange(8, 18),
+      });
+    }
+
+    // Starter natural decorations inside enclosure (seagrass inside the water dish/margin)
+    const starterPool = this.getTerrariumPool();
+    this.decorItems.push(
+      {
+        id: uid('dcr'),
+        x: this.isTerrariumMode() ? starterPool.cx - 12 : 685,
+        y: this.isTerrariumMode() ? starterPool.cy - 4 : 440,
+        kind: 'SEAGRASS',
+        variant: 0,
+        swayOffset: 0.7,
+        radius: 20,
+      },
+      {
+        id: uid('dcr'),
+        x: 545,
+        y: 475,
+        kind: 'DECOR_ROCK',
+        variant: 1,
+        swayOffset: 1.9,
+        radius: 18,
+      }
+    );
+
+    // Initial shoreline tide finds for immediate exploration
+    this.spawnTideFind();
+    this.spawnTideFind();
+
+    // Initial 6 surface crabs inside captive enclosure bounds
+    const starters: { species: CrabSpecies; sex: 'M' | 'F'; stage: LifeStage; x: number; y: number }[] = [
+      { species: 'FIDDLER', sex: 'M', stage: 'ADULTO', x: 520, y: 315 },
+      { species: 'FIDDLER', sex: 'F', stage: 'SUBADULTO', x: 615, y: 380 },
+      { species: 'LAND_RED', sex: 'F', stage: 'ADULTO', x: 375, y: 280 },
+      { species: 'LAND_RED', sex: 'M', stage: 'SUBADULTO', x: 405, y: 455 },
+      { species: 'HERMIT', sex: 'M', stage: 'SUBADULTO', x: 485, y: 485 },
+      { species: 'HERMIT', sex: 'F', stage: 'JUVENIL', x: 660, y: 285 },
+    ];
+    for (const s of starters) {
+      this.crabs.push(this.createCrab(s.species, s.sex, s.stage, s.x, s.y));
+    }
+
+    // Pre-burrowed trapped & molting crabs inside starter enclosure
+    const trappedCrab = this.createCrab('FIDDLER', 'F', 'SUBADULTO', 465, 240);
+    trappedCrab.behavior = 'BURROWED_REST';
+    trappedCrab.hydration = 46;
+    const trappedBurrow: Burrow = {
+      id: uid('brw'),
+      x: 465,
+      y: 240,
+      radius: 17,
+      kind: 'TRAPPED',
+      species: 'FIDDLER',
+      crabId: trappedCrab.id,
+      pellets: 7,
+      chimneyHeight: 0,
+      hasExuvia: false,
+      moisture: 0.18,
+      sealProgress: 1,
+      disturbedCount: 0,
+      age: 12,
+    };
+    trappedCrab.burrowId = trappedBurrow.id;
+    this.crabs.push(trappedCrab);
+    this.burrows.push(trappedBurrow);
+
+    const moltingCrab = this.createCrab('LAND_RED', 'M', 'SUBADULTO', 360, 355);
+    moltingCrab.behavior = 'BURROWED_MOLTING';
+    moltingCrab.moltProgress = 0.65;
+    const moltBurrow: Burrow = {
+      id: uid('brw'),
+      x: 360,
+      y: 355,
+      radius: 20,
+      kind: 'MOLT',
+      species: 'LAND_RED',
+      crabId: moltingCrab.id,
+      pellets: 5,
+      chimneyHeight: 11,
+      hasExuvia: false,
+      moisture: 0.65,
+      sealProgress: 1,
+      disturbedCount: 0,
+      age: 18,
+    };
+    moltingCrab.burrowId = moltBurrow.id;
+    this.crabs.push(moltingCrab);
+    this.burrows.push(moltBurrow);
+
+    this.foodItems.push(
+      { id: uid('fd'), x: 560, y: 345, kind: 'DETRITUS', amount: 1, age: 0 },
+      { id: uid('fd'), x: 365, y: 310, kind: 'MANGROVE_LEAF', amount: 1, age: 0 },
+      { id: uid('fd'), x: 515, y: 475, kind: 'CALCIUM', amount: 1, age: 0 }
+    );
+
+    for (let i = 0; i < 6; i++) {
+      this.spawnHiddenSpot();
+    }
+
+    // Starter hermit arrives with a snug shell so the shell-swap mechanic is discoverable early
+    const starterHermit = this.crabs.find((c) => c.species === 'HERMIT' && c.stage === 'SUBADULTO');
+    if (starterHermit) starterHermit.shellFit = 0.42;
+
+    for (let i = 0; i < 3; i++) this.addQuest();
+
+    if (recordStart) {
+      const habInfo = HABITAT_TIERS[this.habitatTier];
+      this.recordLog(
+        'ECOSISTEMA',
+        preservePrestige
+          ? `Mudanza a ${habInfo.name} (Ciclo ${this.prestigeCycles + 1})`
+          : `Inicio en ${habInfo.name}`,
+        preservePrestige
+          ? this.isTerrariumMode()
+            ? `Colonia trasladada a un terrario más amplio con multiplicador permanente ×${this.getNacarMultiplier().toFixed(2)} de nácar.`
+            : `¡Modo Playa desbloqueado! La colonia ahora habita la costa abierta con mareas reales y multiplicador ×${this.getNacarMultiplier().toFixed(2)} de nácar.`
+          : '8 ejemplares cautivos en un terrario de cristal inicial con sustrato húmedo, poza de agua y raíces.'
+      );
+    }
+
+    this.emitHud();
+  }
+
+  private isTerrariumMode(): boolean {
+    return this.habitatTier < 4;
+  }
+
+  private getTerrariumPool(): { cx: number; cy: number; rx: number; ry: number } {
+    const b = this.getCurrentBounds();
+    const rx = clamp((b.maxX - b.minX) * 0.2, 78, 185);
+    const ry = clamp((b.maxY - b.minY) * 0.22, 58, 138);
+    return {
+      cx: b.maxX - rx - 22,
+      cy: b.maxY - ry - 20,
+      rx,
+      ry,
+    };
+  }
+
+  private getCurrentBounds(): MapBounds {
+    const base = LEVEL_BOUNDS[this.mapLevel];
+    if (this.mapLevel === 1) {
+      const shrink = Math.max(0, 4 - this.habitatTier) * 16;
+      return {
+        minX: base.minX - (this.habitatTier - 1) * 14,
+        maxX: base.maxX + (this.habitatTier - 1) * 22,
+        minY: base.minY - (this.habitatTier - 1) * 10,
+        maxY: base.maxY + (this.habitatTier - 1) * 10 + (shrink === 0 ? 12 : 0),
+      };
+    }
+    if (!this.isTerrariumMode() && this.mapLevel === 4) {
+      return { minX: 48, maxX: 1232, minY: 54, maxY: 672 };
+    }
+    return base;
+  }
+
+  public getNacarMultiplier(): number {
+    const base = 1 + (this.habitatTier - 1) * 0.25 + this.prestigeCycles * 0.25;
+    return this.frenzyTimer > 0 ? base * 2 : base;
+  }
+
+  public getDifficultyMultiplier(): number {
+    return 1 + (this.habitatTier - 1) * 0.22 + this.prestigeCycles * 0.3;
+  }
+
+  public getHabitatAdvanceCost(): number {
+    return Math.round(HABITAT_TIERS[this.habitatTier].advanceCost * (1 + this.prestigeCycles * 0.5));
+  }
+
+  public getScaledShopCost(baseCost: number): number {
+    return Math.round(baseCost * (1 + (this.habitatTier - 1) * 0.22 + this.prestigeCycles * 0.35));
+  }
+
+  private getGrowthMultiplier(): number {
+    const base = 1 + (this.habitatTier - 1) * 0.15 + this.prestigeCycles * 0.15;
+    return this.moltBoostTimer > 0 ? base * 2.5 : base;
+  }
+
+  private grantNacar(baseAmount: number): number {
+    const scaled = Math.max(1, Math.round(baseAmount * this.getNacarMultiplier()));
+    this.nacar += scaled;
+    return scaled;
+  }
+
+  private grantPearls(amount: number): number {
+    const gain = Math.max(1, Math.round(amount));
+    this.pearls += gain;
+    return gain;
+  }
+
+  private computePassiveCycleNacar(): number {
+    let sum = 0;
+    const mult = this.getNacarMultiplier();
+    for (const c of this.crabs) {
+      if (c.health <= 12) continue;
+      const guide = SPECIES_GUIDE[c.species];
+      const happyMult = 0.65 + (c.happiness / 100) * 0.65;
+      const evoMult = 1 + c.evolutionTier * 0.35;
+      const stScale = stageScale(c.stage);
+      const bondMult = c.bond >= 80 ? 1.25 : 1;
+      sum += guide.passiveNacarPerCycle * happyMult * evoMult * stScale * bondMult * mult;
+    }
+    return sum;
+  }
+
+  private unlockSpecies(species: CrabSpecies) {
+    if (this.discoveredSpecies.has(species)) return;
+    this.discoveredSpecies.add(species);
+    const info = SPECIES_GUIDE[species];
+    const pearlGain = this.grantPearls(info.pearlReward);
+    this.pendingUnlockSpecies = species;
+    soundEngine.playMoltComplete();
+    this.recordLog(
+      'DESCUBRIMIENTO',
+      `Especie desbloqueada: ${info.commonName}`,
+      `${info.story} (+${pearlGain} Perlas por descubrimiento).`,
+      species
+    );
+    this.emitHud();
+  }
+
+  public dismissSpeciesUnlock() {
+    this.pendingUnlockSpecies = null;
+    this.emitHud();
+  }
+
+  private isWithinUnlockedBounds(x: number, y: number): boolean {
+    const b = this.getCurrentBounds();
+    return x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY;
+  }
+
+  private nextCrabName(): string {
+    const base = CRAB_NAMES_ES[this.nameCounter % CRAB_NAMES_ES.length];
+    const cycle = Math.floor(this.nameCounter / CRAB_NAMES_ES.length);
+    this.nameCounter++;
+    const taken = new Set(this.crabs.map((c) => c.name));
+    if (cycle === 0 && !taken.has(base)) return base;
+    const suffixes = ['II', 'III', 'IV', 'V', 'VI', 'VII'];
+    for (const s of suffixes) {
+      const candidate = `${base} ${s}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+    return `${base} ${this.nameCounter}`;
+  }
+
+  private createCrab(
+    species: CrabSpecies,
+    sex: 'M' | 'F',
+    stage: LifeStage,
+    x: number,
+    y: number,
+    parents: string | null = null
+  ): Crab {
+    const name = this.nextCrabName();
+    const b = this.getCurrentBounds();
+    const favPool = SPECIES_FAVORITE_FOODS[species];
+    const heading = randRange(-Math.PI, Math.PI);
+    return {
+      id: uid('crb'),
+      name,
+      species,
+      sex,
+      stage,
+      ageDays: stage === 'JUVENIL' ? 0.5 : stage === 'SUBADULTO' ? 2 : 4,
+      growthProgress: randRange(0.15, 0.55),
+      moltCount: stage === 'JUVENIL' ? 0 : 1,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      facing: randRange(-Math.PI, Math.PI),
+      legPhase: randRange(0, Math.PI * 2),
+      wavePhase: randRange(0, Math.PI * 2),
+      hunger: randRange(70, 94),
+      hydration: randRange(72, 95),
+      calcium: randRange(60, 88),
+      health: 96,
+      happiness: randRange(72, 86),
+      waterDepth: this.getWaterDepth(x, y),
+      wasInWater: this.getWaterDepth(x, y) > 0,
+      softShellTimer: 0,
+      moltProgress: 0,
+      behavior: 'FORAGING',
+      behaviorTimer: randRange(2, 6),
+      burrowId: null,
+      targetX: clamp(x + randRange(-80, 80), b.minX + 20, b.maxX - 90),
+      targetY: clamp(y + randRange(-70, 70), b.minY + 20, b.maxY - 35),
+      breedCooldown: randRange(12, 24),
+      careCooldown: 0,
+      hitFlash: 0,
+      evolutionBranch: 'NONE',
+      evolutionTier: 0,
+      courtshipPartnerId: null,
+      courtshipProgress: 0,
+      courtshipOriginX: x,
+      courtshipOriginY: y,
+      courtshipRole: null,
+      personality: PERSONALITIES[Math.floor(Math.random() * PERSONALITIES.length)],
+      sizeVar: randRange(0.9, 1.12),
+      tint: randRange(-1, 1),
+      patternSeed: Math.random(),
+      bond: parents ? 12 : 0,
+      favoriteFood: favPool[Math.floor(Math.random() * favPool.length)],
+      heading,
+      emote: null,
+      emoteTimer: 0,
+      bornDay: this.day,
+      parents,
+      stats: { foodsEaten: 0, timesPetted: 0, escapes: 0, distance: 0, timesCarried: 0 },
+      isFavorite: false,
+      z: 0,
+      vz: 0,
+      pauseTimer: 0,
+      stress: 0,
+      shellFit: 1,
+      decorLoad: 0,
+      sparPartnerId: null,
+      alertCooldown: randRange(4, 12),
+      stepAccum: 0,
+      stepSide: 1,
+    };
+  }
+
+  // ==================== INDIVIDUALITY HELPERS ====================
+  private setEmote(c: Crab, kind: EmoteKind, duration = 1.8) {
+    c.emote = kind;
+    c.emoteTimer = duration;
+  }
+
+  private gainBond(c: Crab, amount: number) {
+    const before = getBondTierIndex(c.bond);
+    const mult = c.personality === 'TIMIDO' ? 0.75 : c.personality === 'JUGUETON' ? 1.2 : 1;
+    c.bond = clamp(c.bond + (amount > 0 ? amount * mult : amount), 0, 100);
+    const after = getBondTierIndex(c.bond);
+    if (after > before) {
+      const tier = BOND_TIERS[after];
+      this.setEmote(c, 'HEART', 2.6);
+      this.spawnNote(c.x, c.y - 40, `${c.name}: vínculo «${tier.label}» · ${tier.perk}`, '#FDA4AF');
+      this.recordLog(
+        'ECOSISTEMA',
+        `Vínculo con ${c.name}: ${tier.label}`,
+        `${c.name} (${PERSONALITY_INFO[c.personality].label.toLowerCase()}) confía más en ti. ${tier.perk}`,
+        c.species
+      );
+      soundEngine.playCourtshipChime();
+      this.progressQuest('BOND', 1);
+    }
+  }
+
+  private isBurrowedBehavior(c: Crab): boolean {
+    return c.behavior === 'BURROWED_REST' || c.behavior === 'BURROWED_MOLTING';
+  }
+
+  private addQuest() {
+    const activeKinds = new Set(this.quests.map((q) => q.kind));
+    const pool: QuestKind[] = ['FEED', 'PET', 'CARRY', 'MOLT', 'TREASURE', 'CLEAN', 'BREED', 'BOND', 'HAPPY'];
+    if (!this.isTerrariumMode()) pool.push('SCARE', 'SCARE');
+    if (this.crabs.some((c) => c.species === 'HERMIT')) pool.push('SHELL');
+    const options = pool.filter((k) => !activeKinds.has(k));
+    if (options.length === 0) return;
+    const kind = options[Math.floor(Math.random() * options.length)];
+    const tpl = QUEST_TEMPLATES[kind];
+    const scale = 1 + (this.habitatTier - 1) * 0.35 + this.prestigeCycles * 0.25;
+    const target =
+      kind === 'HAPPY'
+        ? Math.round(tpl.baseTarget * (1 + (this.habitatTier - 1) * 0.25))
+        : tpl.baseTarget === 1
+        ? 1
+        : Math.max(1, Math.round(tpl.baseTarget * scale));
+    this.quests.push({
+      id: uid('qst'),
+      kind,
+      title: tpl.title(target),
+      target,
+      progress: 0,
+      rewardNacar: Math.round(tpl.rewardNacar * scale),
+      rewardPearls: tpl.rewardPearls,
+      done: false,
+      doneTimer: 0,
+    });
+  }
+
+  private progressQuest(kind: QuestKind, amount: number) {
+    for (const q of this.quests) {
+      if (q.kind !== kind || q.done) continue;
+      q.progress = Math.min(q.target, q.progress + amount);
+      if (q.progress >= q.target) {
+        q.done = true;
+        q.doneTimer = 3.5;
+        const nac = this.grantNacar(q.rewardNacar);
+        const prl = this.grantPearls(q.rewardPearls);
+        soundEngine.playExpandMap();
+        this.spawnNote(WORLD_W * 0.5, 140, `¡Encargo cumplido! ${q.title} (+${nac} nácar · +${prl} Perlas)`, '#FDE68A');
+        this.recordLog('ECOSISTEMA', `Encargo cumplido: ${q.title}`, `Recompensa: +${nac} nácar y +${prl} Perlas.`);
+      }
+    }
+  }
+
+  private updateQuests(dt: number) {
+    if (this.crabs.length > 0 && this.computeHappinessAvg() >= 70) {
+      this.happyStreak += dt;
+      if (this.happyStreak >= 1) {
+        const whole = Math.floor(this.happyStreak);
+        this.happyStreak -= whole;
+        this.progressQuest('HAPPY', whole);
+      }
+    } else {
+      this.happyStreak = 0;
+      for (const q of this.quests) {
+        if (q.kind === 'HAPPY' && !q.done) q.progress = 0;
+      }
+    }
+    for (let i = this.quests.length - 1; i >= 0; i--) {
+      const q = this.quests[i];
+      if (!q.done) continue;
+      q.doneTimer -= dt;
+      if (q.doneTimer <= 0) {
+        this.quests.splice(i, 1);
+        this.addQuest();
+      }
+    }
+  }
+
+  private initTerrain() {
+    const terrarium = this.isTerrariumMode();
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const idx = r * GRID_COLS + c;
+        const nx = c / (GRID_COLS - 1);
+        const ny = r / (GRID_ROWS - 1);
+
+        if (terrarium) {
+          const mound = Math.sin(nx * 3.8) * 0.06 + Math.cos(ny * 3.2) * 0.05;
+          const elev = clamp(0.76 - nx * 0.24 - ny * 0.08 + mound, 0.36, 0.96);
+          this.elevation[idx] = elev;
+          const peatZone = nx < 0.44 ? 0.22 : 0;
+          this.moisture[idx] = clamp(0.42 + peatZone + (1 - elev) * 0.28, 0.25, 0.92);
+          this.oxygen[idx] = clamp(0.5 + (Math.random() - 0.5) * 0.14, 0.3, 0.88);
+          this.biofilm[idx] = clamp(this.moisture[idx] * 0.52, 0.15, 0.78);
+        } else {
+          const shoreCurve = Math.sin(ny * 3.1) * 0.08 + Math.cos(nx * 2.4) * 0.05;
+          const elev = clamp(1.06 - (nx * 0.72 + ny * 0.42) + shoreCurve, 0.04, 1.0);
+          this.elevation[idx] = elev;
+
+          const tideProx = clamp(1 - elev * 1.15, 0, 1);
+          const mangroveShade = nx < 0.32 && ny < 0.72 ? 0.34 : 0;
+          this.moisture[idx] = clamp(0.34 + tideProx * 0.52 + mangroveShade, 0.16, 0.98);
+          this.oxygen[idx] = clamp(0.45 + (Math.random() - 0.5) * 0.14, 0.25, 0.85);
+          this.biofilm[idx] = clamp(this.moisture[idx] * 0.55 * (elev > 0.25 ? 1 : 0.3), 0.1, 0.75);
+        }
+        this.craters[idx] = 0;
+      }
+    }
+  }
+
+  private getSeason(): SeasonType {
+    const idx = Math.floor((this.day - 1) / DAYS_PER_SEASON) % SEASON_ORDER.length;
+    return SEASON_ORDER[idx];
+  }
+
+  private getSeasonDay(): number {
+    return ((this.day - 1) % DAYS_PER_SEASON) + 1;
+  }
+
+  private getSeasonBlend(): { current: SeasonType; next: SeasonType; t: number } {
+    const idx = Math.floor((this.day - 1) / DAYS_PER_SEASON) % SEASON_ORDER.length;
+    const current = SEASON_ORDER[idx];
+    const next = SEASON_ORDER[(idx + 1) % SEASON_ORDER.length];
+    const dayOffset = (this.day - 1) % DAYS_PER_SEASON;
+    const progress = (dayOffset + this.timeOfDay) / DAYS_PER_SEASON;
+    if (progress <= 0.72) {
+      return { current, next, t: 0 };
+    }
+    const raw = clamp((progress - 0.72) / 0.28, 0, 1);
+    const smooth = raw * raw * (3 - 2 * raw);
+    return { current, next, t: smooth };
+  }
+
+  private paintBaseTerrain() {
+    const tCtx = this.terrainCtx;
+    tCtx.clearRect(0, 0, WORLD_W, WORLD_H);
+
+    if (this.isTerrariumMode()) {
+      const season = this.getSeason();
+      const palettes: Record<1 | 2 | 3, [string, string, string]> = {
+        1: ['#5A4431', '#8E714F', '#C7AE83'],
+        2: ['#4E4940', '#7B7261', '#B6AA92'],
+        3: ['#433C2B', '#6B6345', '#A99C72'],
+      };
+      const basePal = palettes[this.habitatTier as 1 | 2 | 3];
+      const seaPal = SEASON_INFO[season].terrainPalette;
+      const leftSoil = lerpHex(basePal[0], seaPal[0], 0.32);
+      const midSoil = lerpHex(basePal[1], seaPal[1], 0.35);
+      const rightSand = lerpHex(basePal[2], seaPal[2], 0.38);
+
+      const bgGrad = tCtx.createLinearGradient(0, 0, WORLD_W, WORLD_H * 0.85);
+      bgGrad.addColorStop(0, leftSoil);
+      bgGrad.addColorStop(0.45, midSoil);
+      bgGrad.addColorStop(1, rightSand);
+      tCtx.fillStyle = bgGrad;
+      tCtx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+      // Terrarium substrate grain: peat moss flecks, fine silica sand & small gravel
+      for (let i = 0; i < 3200; i++) {
+        const x = Math.random() * WORLD_W;
+        const y = Math.random() * WORLD_H;
+        const nx = x / WORLD_W;
+        const r = randRange(0.9, 2.5);
+        if (nx < 0.45) {
+          tCtx.fillStyle =
+            Math.random() > 0.78
+              ? 'rgba(74, 114, 62, 0.24)'
+              : Math.random() > 0.5
+              ? 'rgba(46, 32, 20, 0.24)'
+              : 'rgba(138, 110, 78, 0.18)';
+        } else {
+          tCtx.fillStyle =
+            Math.random() > 0.5
+              ? 'rgba(246, 234, 208, 0.22)'
+              : 'rgba(128, 108, 82, 0.18)';
+        }
+        tCtx.beginPath();
+        tCtx.arc(x, y, r, 0, Math.PI * 2);
+        tCtx.fill();
+      }
+
+      // Scattered mossy patches & smooth pebbles in terrarium substrate
+      for (let i = 0; i < 28; i++) {
+        const mx = randRange(80, WORLD_W * 0.58);
+        const my = randRange(80, WORLD_H - 90);
+        tCtx.fillStyle = 'rgba(72, 118, 66, 0.14)';
+        tCtx.beginPath();
+        tCtx.ellipse(mx, my, randRange(16, 36), randRange(10, 22), randRange(0, Math.PI), 0, Math.PI * 2);
+        tCtx.fill();
+      }
+      return;
+    }
+
+    const palettes: Record<HabitatTier, [string, string, string, string]> = {
+      1: ['#6E5C46', '#9F8A6C', '#D8C39E', '#B3A182'],
+      2: ['#4E5358', '#777978', '#B8AF9A', '#87877D'],
+      3: ['#493F2D', '#6D6547', '#AE9F77', '#7F785D'],
+      4: ['#5A4938', '#8E785D', '#CDB58E', '#9E8D6F'],
+    };
+    const season = this.getSeason();
+    const habPal = palettes[this.habitatTier];
+    const seaPal = SEASON_INFO[season].terrainPalette;
+    const c0 = lerpHex(habPal[0], seaPal[0], 0.56);
+    const c1 = lerpHex(habPal[1], seaPal[1], 0.56);
+    const c2 = lerpHex(habPal[2], seaPal[2], 0.56);
+    const c3 = lerpHex(habPal[3], seaPal[3], 0.56);
+
+    const bgGrad = tCtx.createLinearGradient(0, 0, WORLD_W, WORLD_H);
+    bgGrad.addColorStop(0, c0);
+    bgGrad.addColorStop(0.28, c1);
+    bgGrad.addColorStop(0.62, c2);
+    bgGrad.addColorStop(1, c3);
+    tCtx.fillStyle = bgGrad;
+    tCtx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    for (let i = 0; i < 3600; i++) {
+      const x = Math.random() * WORLD_W;
+      const y = Math.random() * WORLD_H;
+      const elev = this.sampleElevation(x, y);
+      const r = randRange(0.8, 2.6);
+      if (elev > 0.7) {
+        if (season === 'OTONO') {
+          tCtx.fillStyle = Math.random() > 0.5 ? 'rgba(92, 52, 28, 0.22)' : 'rgba(168, 108, 62, 0.18)';
+        } else if (season === 'INVIERNO') {
+          tCtx.fillStyle = Math.random() > 0.5 ? 'rgba(46, 56, 64, 0.22)' : 'rgba(130, 146, 158, 0.18)';
+        } else {
+          tCtx.fillStyle = Math.random() > 0.5 ? 'rgba(42, 31, 21, 0.22)' : 'rgba(130, 108, 82, 0.18)';
+        }
+      } else if (elev > 0.36) {
+        tCtx.fillStyle =
+          season === 'INVIERNO'
+            ? Math.random() > 0.45
+              ? 'rgba(218, 226, 232, 0.20)'
+              : 'rgba(98, 108, 118, 0.18)'
+            : Math.random() > 0.45
+            ? 'rgba(248, 236, 212, 0.22)'
+            : 'rgba(116, 94, 68, 0.18)';
+      } else {
+        tCtx.fillStyle = 'rgba(72, 66, 52, 0.2)';
+      }
+      tCtx.beginPath();
+      tCtx.arc(x, y, r, 0, Math.PI * 2);
+      tCtx.fill();
+    }
+
+    tCtx.strokeStyle = 'rgba(105, 86, 62, 0.14)';
+    tCtx.lineWidth = 2;
+    for (let i = 0; i < 24; i++) {
+      const baseX = randRange(WORLD_W * 0.35, WORLD_W * 0.92);
+      const baseY = randRange(WORLD_H * 0.2, WORLD_H * 0.92);
+      tCtx.beginPath();
+      tCtx.moveTo(baseX - 38, baseY + 14);
+      tCtx.quadraticCurveTo(baseX, baseY - 6, baseX + 42, baseY - 18);
+      tCtx.stroke();
+    }
+  }
+
+  private gridIndexAt(x: number, y: number): number {
+    const c = clamp(Math.floor(x / CELL_W), 0, GRID_COLS - 1);
+    const r = clamp(Math.floor(y / CELL_H), 0, GRID_ROWS - 1);
+    return r * GRID_COLS + c;
+  }
+
+  private sampleElevation(x: number, y: number): number {
+    return this.elevation[this.gridIndexAt(x, y)];
+  }
+
+  private getWaterDepth(x: number, y: number): number {
+    if (this.isTerrariumMode()) {
+      const pool = this.getTerrariumPool();
+      const nd = Math.hypot((x - pool.cx) / pool.rx, (y - pool.cy) / pool.ry);
+      if (nd >= 1) return 0;
+      const surge = this.weather === 'MAREA_EXCEPCIONAL' ? 0.14 : 0;
+      return clamp((1 - nd * nd) * (0.48 + this.tideLevel * 0.16 + surge), 0, 0.78);
+    }
+    const elev = this.sampleElevation(x, y);
+    const waterLine = 0.14 + this.tideLevel * 0.32;
+    if (elev >= waterLine) return 0;
+    return clamp((waterLine - elev) / 0.32, 0, 1);
+  }
+
+  private getWaterFlow(x: number, y: number): { fx: number; fy: number } {
+    const t = performance.now() * 0.0014;
+    if (this.isTerrariumMode()) {
+      const pool = this.getTerrariumPool();
+      const dx = x - pool.cx;
+      const dy = y - pool.cy;
+      return {
+        fx: -dy * 0.16 + Math.sin(t * 2 + x * 0.02) * 5,
+        fy: dx * 0.16 + Math.cos(t * 1.7 + y * 0.02) * 4,
+      };
+    }
+    const wave = Math.sin(t * 1.9 + x * 0.012 + y * 0.016);
+    const cross = Math.cos(t * 1.35 + y * 0.02);
+    // Gentle shoreward-seaward oscillatory surge plus slight coastal drift
+    return {
+      fx: -18 * wave + 7 * cross,
+      fy: -12 * wave - 5 * cross,
+    };
+  }
+
+  private isSubmerged(x: number, y: number): boolean {
+    return this.getWaterDepth(x, y) > 0;
+  }
+
+  private isValidLand(x: number, y: number): boolean {
+    return this.isWithinUnlockedBounds(x, y) && !this.isSubmerged(x, y);
+  }
+
+  private getMangroveShadeRadius(m: MangroveNode): number {
+    return 72 + m.maturity * 34;
+  }
+
+  private isInMangroveShade(x: number, y: number): boolean {
+    for (const m of this.mangroves) {
+      const r = this.getMangroveShadeRadius(m);
+      if (dist(x, y, m.x + 8, m.y + 8) <= r) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findNearestMangroveShade(x: number, y: number): { x: number; y: number; dist: number } | null {
+    let best: { x: number; y: number; dist: number } | null = null;
+    for (const m of this.mangroves) {
+      const sx = m.x + 8;
+      const sy = m.y + 8;
+      if (!this.isValidLand(sx, sy)) continue;
+      const d = dist(x, y, sx, sy);
+      if (!best || d < best.dist) {
+        best = { x: sx, y: sy, dist: d };
+      }
+    }
+    return best;
+  }
+
+  private computeShadeCoverage(): number {
+    let landCells = 0;
+    let shadedCells = 0;
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const cx = (c + 0.5) * CELL_W;
+        const cy = (r + 0.5) * CELL_H;
+        if (!this.isValidLand(cx, cy)) continue;
+        landCells++;
+        if (this.isInMangroveShade(cx, cy)) {
+          shadedCells++;
+        }
+      }
+    }
+    if (landCells === 0) return 0;
+    return Math.round((shadedCells / landCells) * 100);
+  }
+
+  public setPaused(paused: boolean) {
+    this.paused = paused;
+    if (!paused) {
+      this.lastTimestamp = performance.now();
+    }
+  }
+
+  public setFreeMode(enabled: boolean) {
+    this.freeMode = enabled;
+    this.emitHud();
+  }
+
+  public start() {
+    if (this.rafId !== null) return;
+    this.lastTimestamp = performance.now();
+    const tick = (now: number) => {
+      const rawDt = (now - this.lastTimestamp) / 1000;
+      this.lastTimestamp = now;
+      const dt = Math.min(Math.max(rawDt, 0), 0.05);
+
+      if (!this.paused) {
+        for (let s = 0; s < this.timeScale && !this.paused; s++) {
+          this.update(dt);
+        }
+      }
+      if (this.locatePing) {
+        this.locatePing.life -= dt;
+        if (this.locatePing.life <= 0) this.locatePing = null;
+      }
+      this.render();
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  public destroy() {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  public resize() {
+    const rect = this.canvas.parentElement?.getBoundingClientRect();
+    const cssW = rect ? rect.width : window.innerWidth;
+    const cssH = rect ? rect.height : window.innerHeight;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    this.canvas.width = Math.max(1, Math.floor(cssW * this.dpr));
+    this.canvas.height = Math.max(1, Math.floor(cssH * this.dpr));
+
+    const scaleX = cssW / WORLD_W;
+    const scaleY = cssH / WORLD_H;
+    this.viewScale = Math.max(scaleX, scaleY);
+    this.viewOffsetX = (cssW - WORLD_W * this.viewScale) * 0.5;
+    this.viewOffsetY = (cssH - WORLD_H * this.viewScale) * 0.5;
+  }
+
+  public screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    return {
+      x: clamp((sx - this.viewOffsetX) / this.viewScale, 0, WORLD_W),
+      y: clamp((sy - this.viewOffsetY) / this.viewScale, 0, WORLD_H),
+    };
+  }
+
+  public handlePointerMove(clientX: number, clientY: number) {
+    const p = this.screenToWorld(clientX, clientY);
+    const now = performance.now();
+    const dtMs = Math.max(8, now - this.lastPointerT);
+    if (this.pointerInside && dtMs < 200) {
+      const k = 0.35;
+      this.pointerVX = this.pointerVX * (1 - k) + ((p.x - this.pointerX) / dtMs) * 1000 * k;
+      this.pointerVY = this.pointerVY * (1 - k) + ((p.y - this.pointerY) / dtMs) * 1000 * k;
+    }
+    this.lastPointerT = now;
+    this.pointerX = p.x;
+    this.pointerY = p.y;
+    this.pointerInside = true;
+
+    // Cancel long-press intent once the finger travels enough (it becomes a drag/carry)
+    if (this.isTouchDevice && this.pointerDown && !this.longPressFired && dist(p.x, p.y, this.longPressStart.x, this.longPressStart.y) > 12) {
+      this.longPressFired = true;
+    }
+
+    // Promote a press on a crab into a carry once the pointer travels far enough
+    if (!this.paused && this.pendingGrab && this.pointerDown && !this.carriedCrabId) {
+      if (dist(p.x, p.y, this.pendingGrab.startX, this.pendingGrab.startY) > (this.isTouchDevice ? 12 : 9)) {
+        const crab = this.crabs.find((c) => c.id === this.pendingGrab!.crabId);
+        if (crab && !this.isBurrowedBehavior(crab)) {
+          this.beginCarry(crab);
+        }
+        this.pendingGrab = null;
+        this.longPressFired = true;
+      }
+    }
+
+    if (!this.paused && this.isWithinUnlockedBounds(p.x, p.y)) {
+      const depth = this.getWaterDepth(p.x, p.y);
+      if (depth > 0) {
+        if (dist(p.x, p.y, this.lastWakeX, this.lastWakeY) > 16) {
+          this.spawnWaterRipple(p.x, p.y, 18, 0.44);
+          this.lastWakeX = p.x;
+          this.lastWakeY = p.y;
+          for (const fish of this.marineFish) {
+            const fd = dist(p.x, p.y, fish.x, fish.y);
+            if (fd < 95 && fd > 1) {
+              fish.vx += ((fish.x - p.x) / fd) * 55;
+              fish.vy += ((fish.y - p.y) / fd) * 55;
+            }
+          }
+        }
+        if (this.pointerDown && this.activeTool === 'OBSERVE' && this.dragSplashCooldown <= 0) {
+          this.dragSplashCooldown = 0.2;
+          this.spawnWaterSplash(p.x, p.y, 4);
+          for (const c of this.crabs) {
+            if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && dist(p.x, p.y, c.x, c.y) < 75) {
+              c.hydration = clamp(c.hydration + 4, 0, 100);
+            }
+          }
+          if (this.splashSoundCooldown <= 0) {
+            soundEngine.playWaterSplash();
+            this.splashSoundCooldown = 0.35;
+          }
+        }
+      }
+      this.updateHoveredHint();
+    } else {
+      this.hoveredHint = null;
+    }
+  }
+
+  public handlePointerLeave() {
+    this.pointerInside = false;
+    this.hoveredHint = null;
+    if (this.carriedCrabId) this.dropCarried();
+    this.pointerDown = false;
+    this.pendingGrab = null;
+    this.longPressFired = true;
+  }
+
+  public handlePointerUp() {
+    this.pointerDown = false;
+    this.longPressFired = true;
+    if (this.carriedCrabId) {
+      this.dropCarried();
+      this.emitHud();
+      return;
+    }
+    const pg = this.pendingGrab;
+    this.pendingGrab = null;
+    if (pg && pg.wasSelected && !this.paused) {
+      const crab = this.crabs.find((c) => c.id === pg.crabId);
+      if (crab) this.careForCrab(crab);
+      this.emitHud();
+    }
+  }
+
+  private beginCarry(c: Crab) {
+    this.cancelCourtship(c);
+    if (c.sparPartnerId) this.endSpar(c);
+    this.carriedCrabId = c.id;
+    c.behavior = 'CARRIED';
+    c.vx = 0;
+    c.vy = 0;
+    c.vz = 0;
+    c.z = 0;
+    this.selectedId = c.id;
+    this.selectedType = 'CRAB';
+    const mood = PERSONALITY_INFO[c.personality].carryMood + (c.bond >= 40 ? 6 : 0);
+    if (mood < 0) {
+      this.setEmote(c, 'ALERT', 1.6);
+      c.stress = clamp(c.stress + 18, 0, 100);
+    } else if (mood >= 8) {
+      this.setEmote(c, 'NOTE', 1.6);
+    }
+    soundEngine.playDropFood();
+  }
+
+  private dropCarried() {
+    const c = this.crabs.find((cr) => cr.id === this.carriedCrabId);
+    this.carriedCrabId = null;
+    if (!c) return;
+    const b = this.getCurrentBounds();
+    c.x = clamp(c.x, b.minX + 14, b.maxX - 14);
+    c.y = clamp(c.y, b.minY + 14, b.maxY - 14);
+    // Fling velocity from the pointer motion; crab drops from hand height and bounces
+    const fling = Math.min(1, 260 / Math.max(1, Math.hypot(this.pointerVX, this.pointerVY)));
+    c.vx = this.pointerVX * 0.35 * fling;
+    c.vy = this.pointerVY * 0.35 * fling;
+    c.vz = 0;
+    c.behavior = 'FORAGING';
+    c.behaviorTimer = randRange(1.5, 3);
+    c.pauseTimer = 0.6;
+    c.targetX = c.x;
+    c.targetY = c.y;
+    c.stats.timesCarried++;
+    this.counters.carried++;
+
+    const mood = PERSONALITY_INFO[c.personality].carryMood + (c.bond >= 40 ? 6 : 0);
+    c.happiness = clamp(c.happiness + mood, 0, 100);
+    if (mood >= 0) this.gainBond(c, 1.5);
+    else this.gainBond(c, -1);
+
+    if (this.getWaterDepth(c.x, c.y) > 0) {
+      this.spawnWaterRipple(c.x, c.y, 34, 0.85);
+      this.spawnWaterSplash(c.x, c.y, 9);
+      soundEngine.playWaterSplash();
+      c.hydration = clamp(c.hydration + 22, 0, 100);
+      this.progressQuest('CARRY', 1);
+      this.spawnNote(c.x, c.y - 30, `¡${c.name} chapotea! +Humedad`, '#93C5FD');
+    } else {
+      soundEngine.playDropFood();
+      this.spawnSandBurst(c.x, c.y + 4, 5, '#D9C098');
+    }
+  }
+
+  private careForCrab(crab: Crab) {
+    if (this.isBurrowedBehavior(crab) || crab.behavior === 'CARRIED') return;
+    if (crab.careCooldown > 0) {
+      soundEngine.playWarnTap();
+      this.spawnNote(crab.x, crab.y - 24, `${crab.name} ya está limpio (${Math.ceil(crab.careCooldown)}s)`, '#FDE68A');
+      return;
+    }
+    crab.hydration = clamp(crab.hydration + 16, 0, 100);
+    crab.health = clamp(crab.health + 8, 0, 100);
+    crab.happiness = clamp(crab.happiness + 12, 0, 100);
+    crab.stress = clamp(crab.stress - 25, 0, 100);
+    crab.careCooldown = 14;
+    crab.stats.timesPetted++;
+    this.counters.petted++;
+    const gain = this.grantNacar(3);
+    soundEngine.playDiscovery();
+    this.setEmote(crab, 'HEART', 1.8);
+    this.gainBond(crab, 6);
+    this.progressQuest('PET', 1);
+    this.spawnNote(crab.x, crab.y - 26, `${crab.name} cuidado (+${gain} nácar · +vínculo)`, '#86EFAC');
+    this.spawnSandBurst(crab.x, crab.y, 7, '#93C5FD');
+  }
+
+  public selectCrab(id: string) {
+    const c = this.crabs.find((cr) => cr.id === id);
+    if (!c) return;
+    if (this.isBurrowedBehavior(c) && c.burrowId) {
+      this.selectedId = c.burrowId;
+      this.selectedType = 'BURROW';
+    } else {
+      this.selectedId = c.id;
+      this.selectedType = 'CRAB';
+    }
+    this.locatePing = { x: c.x, y: c.y, life: 1.6 };
+    this.emitHud();
+  }
+
+  public renameCrab(id: string, name: string) {
+    const c = this.crabs.find((cr) => cr.id === id);
+    const clean = name.trim().slice(0, 18);
+    if (!c || !clean) return;
+    const old = c.name;
+    c.name = clean;
+    this.recordLog('ECOSISTEMA', `Nuevo nombre: ${clean}`, `${old} ahora se llama ${clean}.`, c.species);
+    this.emitHud();
+  }
+
+  public toggleFavorite(id: string) {
+    const c = this.crabs.find((cr) => cr.id === id);
+    if (!c) return;
+    c.isFavorite = !c.isFavorite;
+    if (c.isFavorite) this.setEmote(c, 'STAR', 1.8);
+    this.emitHud();
+  }
+
+  public setTimeScale(scale: number) {
+    this.timeScale = clamp(Math.round(scale), 1, 3);
+    this.emitHud();
+  }
+
+  public clearSelection() {
+    this.selectedId = null;
+    this.selectedType = null;
+    this.emitHud();
+  }
+
+  public careSelectedCrab() {
+    if (this.paused || this.selectedType !== 'CRAB' || !this.selectedId) return;
+    const crab = this.crabs.find((c) => c.id === this.selectedId);
+    if (!crab) return;
+    this.careForCrab(crab);
+    this.emitHud();
+  }
+
+  public digSelectedBurrow() {
+    if (this.paused || this.selectedType !== 'BURROW' || !this.selectedId) return;
+    const b = this.burrows.find((br) => br.id === this.selectedId);
+    if (!b) return;
+    this.performDig(b.x, b.y);
+    this.emitHud();
+  }
+
+  public handleSecondaryPointerDown(clientX: number, clientY: number) {
+    if (this.paused) return;
+    const p = this.screenToWorld(clientX, clientY);
+    this.guideAt(p.x, p.y);
+  }
+
+  private guideAt(x: number, y: number) {
+    this.pointerX = x;
+    this.pointerY = y;
+    if (!this.isWithinUnlockedBounds(x, y)) {
+      this.spawnNote(x, y - 12, 'Zona bloqueada · Expande el mapa en la Tienda', '#FDE68A');
+      soundEngine.playWarnTap();
+      return;
+    }
+    this.guideCrabTo(x, y);
+    this.emitHud();
+  }
+
+  public handlePointerDown(clientX: number, clientY: number, pointerType?: string) {
+    if (this.paused) return;
+    if (pointerType === 'touch') this.isTouchDevice = true;
+    this.pointerDown = true;
+    this.longPressFired = false;
+    this.longPressTimer = 0;
+    const p = this.screenToWorld(clientX, clientY);
+    this.longPressStart = { x: p.x, y: p.y };
+    this.pointerX = p.x;
+    this.pointerY = p.y;
+
+    if (!this.isWithinUnlockedBounds(p.x, p.y)) {
+      this.spawnNote(p.x, p.y - 12, 'Zona bloqueada · Expande el mapa en la Tienda', '#FDE68A');
+      soundEngine.playWarnTap();
+      return;
+    }
+
+    // Active click-to-scare counterplay against aerial predators
+    if (this.predator.active && this.predator.state !== 'LEAVING') {
+      const birdVisualY = this.predator.y - this.predator.diveAltitude * 78;
+      const hitBird =
+        dist(p.x, p.y, this.predator.x, birdVisualY) < 62 ||
+        dist(p.x, p.y, this.predator.x, this.predator.y) < 52;
+      const targetCrab = this.predator.targetCrabId
+        ? this.crabs.find((c) => c.id === this.predator.targetCrabId)
+        : null;
+      const hitTargetZone =
+        targetCrab &&
+        this.activeTool !== 'PLANT' &&
+        (this.predator.state === 'CIRCLING' || this.predator.state === 'DIVING') &&
+        dist(p.x, p.y, targetCrab.x, targetCrab.y) < 42;
+
+      if (hitBird || hitTargetZone) {
+        const wasHunting = this.predator.state === 'CIRCLING' || this.predator.state === 'DIVING';
+        const birdLabel = this.predator.species === 'GULL' ? 'Gaviota' : 'Garza';
+        this.predator.state = 'LEAVING';
+        this.predator.targetCrabId = null;
+        this.predator.vx = this.predator.x < WORLD_W * 0.5 ? -290 : 290;
+        this.predator.vy = -55;
+        const gain = this.grantNacar(6);
+        const pearlGain = wasHunting ? this.grantPearls(3) : 0;
+        this.progressQuest('SCARE', 1);
+        soundEngine.playPredatorScare();
+        this.spawnSandBurst(this.predator.x, birdVisualY, 10, '#F8FAFC');
+        this.spawnNote(
+          p.x,
+          p.y - 24,
+          pearlGain > 0
+            ? `¡${birdLabel} ahuyentada! +${gain} nácar · +${pearlGain} Perlas`
+            : `¡${birdLabel} ahuyentada! +${gain} nácar`,
+          '#86EFAC'
+        );
+        if (wasHunting && targetCrab) {
+          this.recordLog(
+            'DEPREDADOR',
+            `${birdLabel} ahuyentada`,
+            `Espantaste al ave costera antes de que alcanzara a ${targetCrab.name} (+${gain} nácar, +${pearlGain} Perlas).`,
+            targetCrab.species
+          );
+        }
+        this.emitHud();
+        return;
+      }
+    }
+
+    // Collect floating Play Store-style reward bottles/chests
+    for (let i = 0; i < this.rewardBottles.length; i++) {
+      if (dist(p.x, p.y, this.rewardBottles[i].x, this.rewardBottles[i].y) < 32) {
+        this.collectRewardBottle(i);
+        this.updateHoveredHint();
+        this.emitHud();
+        return;
+      }
+    }
+
+    // Collect shoreline tide finds with any active tool
+    for (let i = 0; i < this.tideFinds.length; i++) {
+      if (dist(p.x, p.y, this.tideFinds[i].x, this.tideFinds[i].y) < 28) {
+        this.collectTideFind(i);
+        this.updateHoveredHint();
+        this.emitHud();
+        return;
+      }
+    }
+
+    // Clean rotten food or scrape mold with Observe / Dig
+    if (this.activeTool === 'OBSERVE' || this.activeTool === 'DIG') {
+      if (this.tryCleanAt(p.x, p.y, this.activeTool === 'DIG')) {
+        this.updateHoveredHint();
+        this.emitHud();
+        return;
+      }
+    }
+
+    switch (this.activeTool) {
+      case 'OBSERVE':
+        this.performInspect(p.x, p.y);
+        break;
+      case 'DIG':
+        this.performDig(p.x, p.y);
+        break;
+      case 'FEED':
+        this.performFeed(p.x, p.y);
+        break;
+      case 'MIST':
+        this.performMist(p.x, p.y);
+        break;
+      case 'PLANT':
+        this.performPlant(p.x, p.y);
+        break;
+      case 'DECOR':
+        this.performDecor(p.x, p.y);
+        break;
+    }
+    this.updateHoveredHint();
+    this.emitHud();
+  }
+
+  // ==================== EVOLUTION & HABITAT PRESTIGE ====================
+  public setEvolutionFocus(focus: EvolutionFocus) {
+    this.evolutionFocus = focus;
+    this.emitHud();
+  }
+
+  public boostMutation(): { ok: boolean; message: string } {
+    const cost = 35;
+    if (this.nacar < cost) {
+      soundEngine.playWarnTap();
+      return { ok: false, message: `Necesitas ${cost} nácar para inducir una mutación.` };
+    }
+
+    const candidates = this.crabs
+      .filter((c) => c.evolutionTier < 2)
+      .sort((a, b) => b.moltCount - a.moltCount || b.growthProgress - a.growthProgress);
+
+    if (candidates.length === 0) {
+      return { ok: false, message: 'Todos los cangrejos ya alcanzaron la mutación cumbre.' };
+    }
+
+    const target = candidates[0];
+    this.nacar -= cost;
+
+    if (target.evolutionTier === 0) {
+      target.moltCount = Math.max(target.moltCount, 2);
+      const branch = this.resolveEvolutionBranch(target);
+      target.evolutionBranch = branch;
+      target.evolutionTier = 1;
+      const nodeId = `${branch}_1`;
+      this.unlockedEvolutionNodes.add(nodeId);
+      const nodeInfo = EVOLUTION_TREE[branch].nodes[0];
+      target.health = clamp(target.health + 18, 0, 100);
+      target.calcium = clamp(target.calcium + 20, 0, 100);
+      soundEngine.playMoltComplete();
+      this.spawnSandBurst(target.x, target.y, 12, nodeInfo.accentHex);
+      this.spawnNote(target.x, target.y - 28, `¡Mutación inducida! ${target.name}: ${nodeInfo.title}`, nodeInfo.accentHex);
+      this.recordLog(
+        'EVOLUCION',
+        `Mutación: ${target.name} (${nodeInfo.title})`,
+        `${SPECIES_GUIDE[target.species].commonName} desarrolló ${nodeInfo.title}: ${nodeInfo.survivalEffect}`,
+        target.species
+      );
+      this.emitHud();
+      return { ok: true, message: `${target.name} alcanzó ${nodeInfo.title}.` };
+    }
+
+    // Tier 1 -> Tier 2
+    target.moltCount = Math.max(target.moltCount, 4);
+    const branch = target.evolutionBranch === 'NONE' ? this.resolveEvolutionBranch(target) : target.evolutionBranch;
+    target.evolutionBranch = branch;
+    target.evolutionTier = 2;
+    const nodeId = `${branch}_2`;
+    this.unlockedEvolutionNodes.add(nodeId);
+    const nodeInfo = EVOLUTION_TREE[branch].nodes[1];
+    target.health = 100;
+    target.calcium = 100;
+    soundEngine.playMoltComplete();
+    this.spawnSandBurst(target.x, target.y, 14, nodeInfo.accentHex);
+    this.spawnNote(target.x, target.y - 28, `¡Evolución cumbre! ${target.name}: ${nodeInfo.title}`, nodeInfo.accentHex);
+    this.recordLog(
+      'EVOLUCION',
+      `Evolución cumbre: ${target.name} (${nodeInfo.title})`,
+      `${SPECIES_GUIDE[target.species].commonName} alcanzó ${nodeInfo.title}: ${nodeInfo.survivalEffect}`,
+      target.species
+    );
+    this.emitHud();
+    return { ok: true, message: `${target.name} evolucionó a ${nodeInfo.title}.` };
+  }
+
+  public advanceHabitat(): { ok: boolean; message: string } {
+    if (this.mapLevel < 4) {
+      soundEngine.playWarnTap();
+      return { ok: false, message: 'Primero expande el recinto actual hasta el Nivel 4.' };
+    }
+    const advCost = this.getHabitatAdvanceCost();
+    if (this.nacar < advCost) {
+      soundEngine.playWarnTap();
+      return { ok: false, message: `Necesitas ${advCost} nácar para mudarte de hábitat.` };
+    }
+
+    this.nacar -= advCost;
+    if (this.habitatTier < 4) {
+      this.habitatTier = (this.habitatTier + 1) as HabitatTier;
+    } else {
+      this.prestigeCycles++;
+    }
+    const pearlBonus = this.grantPearls(15);
+
+    soundEngine.playExpandMap();
+    this.resetWorld(true, true);
+    const nextInfo = HABITAT_TIERS[this.habitatTier];
+    this.spawnNote(
+      WORLD_W * 0.5,
+      115,
+      `¡Nuevo hábitat: ${nextInfo.name}! Bono ×${this.getNacarMultiplier().toFixed(2)} · +${pearlBonus} Perlas`,
+      '#FDE68A'
+    );
+    return { ok: true, message: `Traslado completado a ${nextInfo.name} (+${pearlBonus} Perlas).` };
+  }
+
+  private resolveEvolutionBranch(crab: Crab): Exclude<EvolutionBranch, 'NONE'> {
+    if (this.evolutionFocus !== 'AUTO') {
+      return this.evolutionFocus;
+    }
+    if (crab.species === 'BLUE_ESTUARY' || crab.species === 'LAND_RED' || crab.species === 'COCONUT') return 'ARMORED';
+    if (crab.species === 'HERMIT' || crab.species === 'DECORATOR' || crab.waterDepth > 0.1) return 'AMPHIBIOUS';
+    return 'AGILE';
+  }
+
+  // ==================== SHOP & PROGRESSION ACTIONS ====================
+  public buyShopItem(itemId: ShopItemId): { ok: boolean; message: string } {
+    if (itemId === 'EXPAND_MAP') {
+      if (this.mapLevel >= 4) {
+        return { ok: false, message: 'El recinto actual ya está al máximo; puedes mudarte a un nuevo hábitat.' };
+      }
+      const nextLv = (this.mapLevel + 1) as MapLevel;
+      const cost = this.getScaledShopCost(MAP_LEVEL_INFO[nextLv].upgradeCost);
+      if (this.nacar < cost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${cost} nácar para expandir.` };
+      }
+      this.nacar -= cost;
+      this.mapLevel = nextLv;
+      this.applyMapExpansionEffects(nextLv);
+      soundEngine.playExpandMap();
+      this.emitHud();
+      return { ok: true, message: `${MAP_LEVEL_INFO[nextLv].name} desbloqueado.` };
+    }
+
+    if (itemId === 'BOOST_FRENZY') {
+      if (this.frenzyTimer > 0) {
+        return { ok: false, message: `Frenesí de Nácar ya activo (${Math.ceil(this.frenzyTimer)}s).` };
+      }
+      if (this.frenzyCooldown <= 0) {
+        this.frenzyTimer = 45;
+        this.frenzyCooldown = 90;
+        soundEngine.playMoltComplete();
+        this.spawnNote(WORLD_W * 0.5, 112, '¡Frenesí ×2 activado gratis por 45s!', '#FDE68A');
+        this.emitHud();
+        return { ok: true, message: 'Frenesí de Nácar ×2 activado (45s).' };
+      }
+      const pearlCost = 8;
+      if (this.pearls < pearlCost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Espera ${Math.ceil(this.frenzyCooldown)}s o usa ${pearlCost} Perlas.` };
+      }
+      this.pearls -= pearlCost;
+      this.frenzyTimer = 45;
+      this.frenzyCooldown = 90;
+      soundEngine.playPurchase();
+      this.spawnNote(WORLD_W * 0.5, 112, '¡Frenesí ×2 recargado con Perlas (45s)!', '#FDE68A');
+      this.emitHud();
+      return { ok: true, message: 'Frenesí de Nácar ×2 activado.' };
+    }
+
+    if (itemId === 'BOOST_MOLT') {
+      if (this.moltBoostTimer > 0) {
+        return { ok: false, message: `Pulso de Ecdisis ya activo (${Math.ceil(this.moltBoostTimer)}s).` };
+      }
+      if (this.moltBoostCooldown <= 0) {
+        this.moltBoostTimer = 45;
+        this.moltBoostCooldown = 110;
+        soundEngine.playMoltComplete();
+        this.spawnNote(WORLD_W * 0.5, 112, '¡Pulso de Ecdisis ×2.5 activado gratis (45s)!', '#67E8F9');
+        this.emitHud();
+        return { ok: true, message: 'Pulso de Ecdisis ×2.5 activado (45s).' };
+      }
+      const pearlCost = 10;
+      if (this.pearls < pearlCost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Espera ${Math.ceil(this.moltBoostCooldown)}s o usa ${pearlCost} Perlas.` };
+      }
+      this.pearls -= pearlCost;
+      this.moltBoostTimer = 45;
+      this.moltBoostCooldown = 110;
+      soundEngine.playPurchase();
+      this.spawnNote(WORLD_W * 0.5, 112, '¡Pulso de Ecdisis ×2.5 recargado con Perlas!', '#67E8F9');
+      this.emitHud();
+      return { ok: true, message: 'Pulso de Ecdisis ×2.5 activado.' };
+    }
+
+    if (itemId === 'TIME_SKIP') {
+      const pearlCost = 12;
+      if (this.pearls < pearlCost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${pearlCost} Perlas para el Salto Temporal.` };
+      }
+      this.pearls -= pearlCost;
+      const cycleNacar = this.computePassiveCycleNacar();
+      const skipNacar = Math.max(24, Math.round((cycleNacar / PASSIVE_CYCLE_SEC) * 120));
+      this.nacar += skipNacar;
+      for (const c of this.crabs) {
+        if (nextStage(c.stage) !== null || c.evolutionTier < 2) {
+          c.growthProgress = clamp(c.growthProgress + 0.42, 0, 1.04);
+        }
+        if (c.behavior === 'BURROWED_MOLTING') {
+          c.moltProgress = clamp(c.moltProgress + 0.55, 0, 0.99);
+        }
+      }
+      soundEngine.playDiscovery();
+      this.spawnNote(WORLD_W * 0.5, 112, `¡Salto Temporal +120s! +${skipNacar} nácar y crecimiento`, '#F9A8D4');
+      this.emitHud();
+      return { ok: true, message: `Adelanto de 120s completado (+${skipNacar} nácar).` };
+    }
+
+    if (itemId === 'AUTO_COLLECTOR') {
+      if (this.hasAutoCollector) {
+        return { ok: false, message: 'La Pinza Recolectora Automática ya está instalada.' };
+      }
+      const pearlCost = 24;
+      if (this.pearls < pearlCost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${pearlCost} Perlas.` };
+      }
+      this.pearls -= pearlCost;
+      this.hasAutoCollector = true;
+      soundEngine.playPurchase();
+      this.spawnNote(WORLD_W * 0.5, 112, '¡Pinza Recolectora Automática activada!', '#67E8F9');
+      this.emitHud();
+      return { ok: true, message: 'Pinza Recolectora Automática instalada.' };
+    }
+
+    if (itemId === 'UPGRADE_SHOVEL') {
+      if (this.shovelLevel >= 3) {
+        return { ok: false, message: 'Tu pala ya está al nivel máximo.' };
+      }
+      const cost = this.getScaledShopCost(this.shovelLevel === 1 ? 65 : 115);
+      if (this.nacar < cost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${cost} nácar.` };
+      }
+      this.nacar -= cost;
+      this.shovelLevel++;
+      soundEngine.playPurchase();
+      this.spawnNote(WORLD_W * 0.5, 110, `Pala nivel ${this.shovelLevel}: detecta vibraciones bajo la arena`, '#FDE68A');
+      this.emitHud();
+      return { ok: true, message: 'Pala mejorada.' };
+    }
+
+    if (itemId === 'MIST_SPRINKLER') {
+      if (this.hasSprinkler) {
+        return { ok: false, message: 'Ya instalaste el aspersor de bruma.' };
+      }
+      const cost = this.getScaledShopCost(85);
+      if (this.nacar < cost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${cost} nácar.` };
+      }
+      this.nacar -= cost;
+      this.hasSprinkler = true;
+      soundEngine.playPurchase();
+      this.spawnNote(WORLD_W * 0.5, 110, 'Aspersor de bruma instalado', '#93C5FD');
+      this.emitHud();
+      return { ok: true, message: 'Aspersor activado.' };
+    }
+
+    if (itemId === 'CALCIUM_ROCK') {
+      const cost = this.getScaledShopCost(55);
+      if (this.nacar < cost) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${cost} nácar.` };
+      }
+      const b = this.getCurrentBounds();
+      let placed = false;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const rx = randRange(b.minX + 60, b.maxX - 180);
+        const ry = randRange(b.minY + 50, b.maxY - 60);
+        if (this.isValidLand(rx, ry) && this.calciumRocks.every((r) => dist(rx, ry, r.x, r.y) > 95)) {
+          this.calciumRocks.push({ id: uid('rk'), x: rx, y: ry, radius: 22 });
+          placed = true;
+          this.spawnNote(rx, ry - 20, 'Roca calcárea colocada', '#F5F5F4');
+          break;
+        }
+      }
+      if (!placed) {
+        return { ok: false, message: 'No hay espacio libre en tierra firme.' };
+      }
+      this.nacar -= cost;
+      soundEngine.playPurchase();
+      this.emitHud();
+      return { ok: true, message: 'Roca calcárea añadida.' };
+    }
+
+    // Species adoption
+    const speciesMap: Record<
+      'ADOPT_GHOST' | 'ADOPT_MANGROVE' | 'ADOPT_DECORATOR' | 'ADOPT_BLUE' | 'ADOPT_COCONUT',
+      { sp: CrabSpecies; cost: number; minHab?: HabitatTier }
+    > = {
+      ADOPT_GHOST: { sp: 'GHOST', cost: this.getScaledShopCost(60) },
+      ADOPT_MANGROVE: { sp: 'MANGROVE_TREE', cost: this.getScaledShopCost(75) },
+      ADOPT_DECORATOR: { sp: 'DECORATOR', cost: this.getScaledShopCost(110), minHab: 2 },
+      ADOPT_BLUE: { sp: 'BLUE_ESTUARY', cost: this.getScaledShopCost(125) },
+      ADOPT_COCONUT: { sp: 'COCONUT', cost: this.getScaledShopCost(195), minHab: 3 },
+    };
+
+    const entry = speciesMap[itemId];
+    if (entry.minHab && this.habitatTier < entry.minHab) {
+      soundEngine.playWarnTap();
+      return {
+        ok: false,
+        message: `Requiere ${HABITAT_TIERS[entry.minHab].name} (Hábitat ${entry.minHab}).`,
+      };
+    }
+    if (this.crabs.length + 2 > this.getMaxPopulation() + 4) {
+      soundEngine.playWarnTap();
+      return { ok: false, message: 'La colonia está llena. Planta mangles o expande el recinto para dar más espacio.' };
+    }
+    if (this.nacar < entry.cost) {
+      soundEngine.playWarnTap();
+      return { ok: false, message: `Necesitas ${entry.cost} nácar.` };
+    }
+    this.nacar -= entry.cost;
+    this.spawnSpeciesPair(entry.sp);
+    soundEngine.playPurchase();
+    this.emitHud();
+    return { ok: true, message: `Pareja de ${SPECIES_GUIDE[entry.sp].commonName} añadida.` };
+  }
+
+  private applyMapExpansionEffects(level: MapLevel) {
+    // Relocation to Beach Mode or map expansion refreshes terrain/pool layout
+    if (level === 2) {
+      this.spawnSpeciesPair('GHOST', 980, 210);
+      for (let i = 0; i < 4; i++) this.spawnHiddenSpot();
+      this.spawnNote(WORLD_W * 0.55, 115, 'Zona de Arena Alta abierta · Llegan Cangrejos Fantasma', '#FDE68A');
+      this.recordLog(
+        'ECOSISTEMA',
+        'Expansión: Zona de Arena Alta (Nivel 2)',
+        'Se abre el sector nordeste con nuevos hallazgos enterrados y una pareja de Cangrejos Fantasma.',
+        'GHOST'
+      );
+    } else if (level === 3) {
+      this.mangroves.push(
+        { id: uid('mng'), x: 145, y: 140, maturity: 0.96, swayOffset: 0.4, leafDropTimer: 8 },
+        { id: uid('mng'), x: 148, y: 315, maturity: 0.88, swayOffset: 1.9, leafDropTimer: 11 }
+      );
+      this.spawnSpeciesPair('MANGROVE_TREE', 180, 220);
+      if (this.habitatTier >= 2 && !this.discoveredSpecies.has('DECORATOR')) {
+        this.spawnSpeciesPair('DECORATOR', 740, 420);
+      }
+      for (let i = 0; i < 4; i++) this.spawnHiddenSpot();
+      this.spawnNote(WORLD_W * 0.45, 115, 'Rincón de Manglar abierto · Llegan Cangrejos de Manglar', '#86EFAC');
+      this.recordLog(
+        'ECOSISTEMA',
+        'Expansión: Rincón de Manglar (Nivel 3)',
+        'Se desbloquea el sector de raíces aéreas y llegan dos Cangrejos de Manglar.',
+        'MANGROVE_TREE'
+      );
+    } else if (level === 4) {
+      this.spawnSpeciesPair('BLUE_ESTUARY', 220, 520);
+      if (this.habitatTier >= 3 && !this.discoveredSpecies.has('COCONUT')) {
+        this.spawnSpeciesPair('COCONUT', 320, 480);
+      }
+      for (let i = 0; i < 5; i++) this.spawnHiddenSpot();
+      this.spawnNote(
+        WORLD_W * 0.5,
+        115,
+        'Recinto al máximo · Cangrejos Azules y mudanza de hábitat desbloqueada',
+        '#93C5FD'
+      );
+      this.recordLog(
+        'ECOSISTEMA',
+        'Expansión: Recinto al Máximo (Nivel 4)',
+        'Todo el espacio del hábitat actual quedó abierto con Cangrejos Azules y opción de mudanza en la Tienda.',
+        'BLUE_ESTUARY'
+      );
+    }
+    if (this.isTerrariumMode()) {
+      const pool = this.getTerrariumPool();
+      for (const fish of this.marineFish) {
+        fish.x = pool.cx + randRange(-pool.rx * 0.5, pool.rx * 0.5);
+        fish.y = pool.cy + randRange(-pool.ry * 0.5, pool.ry * 0.5);
+      }
+    }
+  }
+
+  private spawnSpeciesPair(species: CrabSpecies, prefX?: number, prefY?: number) {
+    const b = this.getCurrentBounds();
+    for (const sex of ['M', 'F'] as const) {
+      let sx = prefX ?? randRange(b.minX + 60, b.maxX - 180);
+      let sy = prefY ?? randRange(b.minY + 60, b.maxY - 70);
+      for (let a = 0; a < 20; a++) {
+        const tx = clamp(sx + randRange(-55, 55), b.minX + 35, b.maxX - 120);
+        const ty = clamp(sy + randRange(-55, 55), b.minY + 35, b.maxY - 45);
+        if (this.isValidLand(tx, ty)) {
+          sx = tx;
+          sy = ty;
+          break;
+        }
+      }
+      const crab = this.createCrab(species, sex, 'SUBADULTO', sx, sy);
+      crab.behavior = 'EMERGING';
+      crab.behaviorTimer = 1.2;
+      this.crabs.push(crab);
+    }
+    this.unlockSpecies(species);
+  }
+
+  // ==================== TOOLS & DIRECT ENVIRONMENT INTERACTION ====================
+  private performInspect(x: number, y: number) {
+    let closestCrab: Crab | null = null;
+    let bestCrabDist = 34;
+    for (const c of this.crabs) {
+      if (c.behavior === 'BURROWED_REST' || c.behavior === 'BURROWED_MOLTING') continue;
+      const d = dist(x, y, c.x, c.y);
+      if (d < bestCrabDist) {
+        bestCrabDist = d;
+        closestCrab = c;
+      }
+    }
+
+    if (closestCrab) {
+      const alreadySelected = this.selectedType === 'CRAB' && this.selectedId === closestCrab.id;
+      this.selectedId = closestCrab.id;
+      this.selectedType = 'CRAB';
+      // Care is resolved on release so that press-and-drag carries instead of petting
+      this.pendingGrab = { crabId: closestCrab.id, startX: x, startY: y, wasSelected: alreadySelected };
+
+      if (closestCrab.sparPartnerId) {
+        const other = this.crabs.find((o) => o.id === closestCrab!.sparPartnerId);
+        this.endSpar(closestCrab);
+        this.spawnNote(closestCrab.x, closestCrab.y - 30, `Separaste a ${closestCrab.name}${other ? ` y ${other.name}` : ''}`, '#86EFAC');
+        soundEngine.playPredatorScare();
+        return;
+      }
+
+      if (!alreadySelected) {
+        this.counters.inspected++;
+        if (closestCrab.species === 'FIDDLER' && closestCrab.sex === 'M' && closestCrab.behavior === 'FORAGING') {
+          closestCrab.behavior = 'WAVING';
+          closestCrab.behaviorTimer = 2.4;
+        }
+        if (closestCrab.behavior === 'NAPPING') {
+          closestCrab.behavior = 'FORAGING';
+          closestCrab.behaviorTimer = 2;
+          this.setEmote(closestCrab, 'ALERT', 1);
+        }
+        closestCrab.heading = Math.atan2(y - closestCrab.y, x - closestCrab.x) + Math.PI * 0.5;
+        this.spawnNote(closestCrab.x, closestCrab.y - 24, closestCrab.name, '#F7F1E5');
+      }
+      return;
+    }
+
+    let closestBurrow: Burrow | null = null;
+    let bestBurrowDist = 36;
+    for (const b of this.burrows) {
+      const d = dist(x, y, b.x, b.y);
+      if (d < bestBurrowDist) {
+        bestBurrowDist = d;
+        closestBurrow = b;
+      }
+    }
+
+    if (closestBurrow) {
+      this.selectedId = closestBurrow.id;
+      this.selectedType = 'BURROW';
+      this.spawnSandBurst(closestBurrow.x, closestBurrow.y, 4, BURROW_STYLE[closestBurrow.species].burstColor);
+      return;
+    }
+
+    // Check mangroves (shake canopy for fresh leaves & particles)
+    let closestMangrove: MangroveNode | null = null;
+    let bestMangroveDist = 42;
+    for (const m of this.mangroves) {
+      const d = dist(x, y, m.x, m.y - 16);
+      const dBase = dist(x, y, m.x, m.y);
+      const best = Math.min(d, dBase);
+      if (best < bestMangroveDist) {
+        bestMangroveDist = best;
+        closestMangrove = m;
+      }
+    }
+    if (closestMangrove) {
+      this.interactWithMangrove(closestMangrove);
+      return;
+    }
+
+    // Check natural decor (corals, seagrass, coastal rocks)
+    let closestDecor: DecorItem | null = null;
+    let bestDecorDist = 30;
+    for (const dItem of this.decorItems) {
+      const d = dist(x, y, dItem.x, dItem.y);
+      if (d < bestDecorDist) {
+        bestDecorDist = d;
+        closestDecor = dItem;
+      }
+    }
+    if (closestDecor) {
+      this.interactWithDecor(closestDecor);
+      return;
+    }
+
+    // Check calcium rocks (scrape shell powder)
+    let closestRock: CalciumRock | null = null;
+    let bestRockDist = 30;
+    for (const rk of this.calciumRocks) {
+      const d = dist(x, y, rk.x, rk.y);
+      if (d < bestRockDist) {
+        bestRockDist = d;
+        closestRock = rk;
+      }
+    }
+    if (closestRock) {
+      this.interactWithCalciumRock(closestRock);
+      return;
+    }
+
+    // Check tidal water surface (splash & hydrate nearby crabs)
+    if (this.getWaterDepth(x, y) > 0) {
+      this.splashWaterAt(x, y);
+      return;
+    }
+
+    // Open sand/mud tap
+    this.tapSandAt(x, y);
+  }
+
+  private interactWithMangrove(m: MangroveNode) {
+    m.shakeTimer = 0.65;
+    soundEngine.playPlant();
+    const season = this.getSeason();
+    const particleColors =
+      season === 'OTONO'
+        ? ['#D97706', '#B45309', '#F59E0B']
+        : season === 'PRIMAVERA'
+        ? ['#4ADE80', '#DCFCE7', '#86EFAC']
+        : ['#4ADE80', '#2D6A4F', '#86EFAC'];
+
+    for (let i = 0; i < 10; i++) {
+      this.particles.push({
+        x: m.x + randRange(-26, 26),
+        y: m.y - randRange(16, 42),
+        vx: randRange(-38, 38),
+        vy: randRange(-15, 22),
+        size: randRange(2.4, 4.2),
+        color: particleColors[i % particleColors.length],
+        alpha: 0.92,
+        life: 0,
+        maxLife: randRange(0.55, 1.15),
+        gravity: 48,
+      });
+    }
+
+    if ((m.harvestCooldown ?? 0) <= 0) {
+      m.harvestCooldown = 16;
+      const b = this.getCurrentBounds();
+      let dropped = false;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const lx = clamp(m.x + randRange(-48, 52), b.minX + 16, b.maxX - 35);
+        const ly = clamp(m.y + randRange(8, 46), b.minY + 16, b.maxY - 22);
+        if (this.isValidLand(lx, ly) && this.foodItems.length < 28) {
+          const dropKind: FoodKind =
+            season === 'PRIMAVERA' && Math.random() < 0.4 ? 'DETRITUS' : 'MANGROVE_LEAF';
+          this.foodItems.push({
+            id: uid('fd'),
+            x: lx,
+            y: ly,
+            kind: dropKind,
+            amount: 1,
+            age: 0,
+          });
+          dropped = true;
+          break;
+        }
+      }
+      const gain = this.grantNacar(2);
+      this.spawnNote(
+        m.x,
+        m.y - 46,
+        dropped ? `¡Mangle sacudido! Alimento fresco (+${gain} nácar)` : `¡Mangle sacudido! +${gain} nácar`,
+        '#86EFAC'
+      );
+    } else {
+      this.spawnNote(m.x, m.y - 44, 'Follaje mecido', '#BBF7D0');
+    }
+  }
+
+  private interactWithDecor(d: DecorItem) {
+    d.pulseTimer = 0.85;
+    const info = DECOR_LABELS[d.kind];
+    if (d.kind === 'CORAL' || d.kind === 'SEAGRASS') {
+      soundEngine.playWaterSplash();
+      if (this.getWaterDepth(d.x, d.y) > 0) {
+        this.spawnWaterRipple(d.x, d.y, 32, 0.72);
+      }
+      for (let i = 0; i < 8; i++) {
+        this.particles.push({
+          x: d.x + randRange(-14, 14),
+          y: d.y + randRange(-8, 6),
+          vx: randRange(-12, 12),
+          vy: randRange(-55, -24),
+          size: randRange(2.0, 3.8),
+          color: i % 2 === 0 ? '#E0F2FE' : '#67E8F9',
+          alpha: 0.9,
+          life: 0,
+          maxLife: randRange(0.45, 0.85),
+          gravity: -18,
+        });
+      }
+    } else {
+      soundEngine.playDropFood();
+      this.spawnSandBurst(d.x, d.y, 8, '#D6D3D1');
+    }
+
+    if ((d.interactCooldown ?? 0) <= 0) {
+      d.interactCooldown = 12;
+      let cheered = 0;
+      let attracted = 0;
+      for (const c of this.crabs) {
+        if (c.behavior === 'BURROWED_REST' || c.behavior === 'BURROWED_MOLTING') continue;
+        if (dist(d.x, d.y, c.x, c.y) < 145) {
+          c.happiness = clamp(c.happiness + (d.kind === 'DECOR_ROCK' ? 8 : 10), 0, 100);
+          if (d.kind === 'DECOR_ROCK') {
+            c.hunger = clamp(c.hunger + 6, 0, 100);
+          } else {
+            c.hydration = clamp(c.hydration + 6, 0, 100);
+          }
+          cheered++;
+          if (attracted < 2 && c.behavior === 'FORAGING') {
+            c.targetX = clamp(d.x + randRange(-26, 26), 24, WORLD_W - 24);
+            c.targetY = clamp(d.y + randRange(-22, 22), 24, WORLD_H - 24);
+            attracted++;
+          }
+        }
+      }
+      if (d.kind === 'DECOR_ROCK' && this.foodItems.length < 26 && this.isValidLand(d.x + 18, d.y + 8)) {
+        this.foodItems.push({
+          id: uid('fd'),
+          x: d.x + randRange(-16, 18),
+          y: d.y + randRange(6, 18),
+          kind: 'DETRITUS',
+          amount: 1,
+          age: 0,
+        });
+      }
+      const gain = this.grantNacar(2);
+      this.spawnNote(
+        d.x,
+        d.y - 26,
+        d.kind === 'DECOR_ROCK'
+          ? `¡Roca volteada! Anfípodos frescos (+${gain} nácar)`
+          : cheered > 0
+          ? `¡${info.label} burbujeante! +Felicidad (${cheered}) · +${gain} nácar`
+          : `¡${info.label} oxigenado! +${gain} nácar`,
+        '#67E8F9'
+      );
+    } else {
+      this.spawnNote(d.x, d.y - 22, info.label, '#E0F2FE');
+    }
+  }
+
+  private interactWithCalciumRock(rk: CalciumRock) {
+    rk.pulseTimer = 0.7;
+    this.spawnSandBurst(rk.x, rk.y, 10, '#F5F5F4');
+    if ((rk.interactCooldown ?? 0) <= 0) {
+      rk.interactCooldown = 18;
+      soundEngine.playDiscovery();
+      for (const c of this.crabs) {
+        if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && dist(rk.x, rk.y, c.x, c.y) < 135) {
+          c.calcium = clamp(c.calcium + 16, 0, 100);
+        }
+      }
+      if (this.foodItems.length < 26) {
+        const b = this.getCurrentBounds();
+        this.foodItems.push({
+          id: uid('fd'),
+          x: clamp(rk.x + randRange(-24, 24), b.minX + 16, b.maxX - 24),
+          y: clamp(rk.y + randRange(12, 26), b.minY + 16, b.maxY - 24),
+          kind: 'CALCIUM',
+          amount: 1,
+          age: 0,
+        });
+      }
+      const gain = this.grantNacar(3);
+      this.spawnNote(rk.x, rk.y - 26, `¡Polvo calcáreo raspado! +Calcio y +${gain} nácar`, '#FEF08A');
+    } else {
+      soundEngine.playDropFood();
+      this.spawnNote(rk.x, rk.y - 22, 'Roca calcárea', '#F5F5F4');
+    }
+  }
+
+  private splashWaterAt(x: number, y: number) {
+    this.spawnWaterRipple(x, y, 38, 0.85);
+    this.spawnWaterRipple(x, y, 22, 0.6);
+    this.spawnWaterSplash(x, y, 10);
+    if (this.splashSoundCooldown <= 0) {
+      soundEngine.playWaterSplash();
+      this.splashSoundCooldown = 0.24;
+    }
+    this.boostMoistureRadius(x, y, 75, 0.14);
+
+    let refreshed = 0;
+    for (const c of this.crabs) {
+      if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && dist(x, y, c.x, c.y) < 115) {
+        c.hydration = clamp(c.hydration + 10, 0, 100);
+        c.happiness = clamp(c.happiness + 4, 0, 100);
+        refreshed++;
+      }
+    }
+    for (const fish of this.marineFish) {
+      const fd = dist(x, y, fish.x, fish.y);
+      if (fd < 140 && fd > 1) {
+        fish.vx += ((fish.x - x) / fd) * 105;
+        fish.vy += ((fish.y - y) / fd) * 105;
+      }
+    }
+    if (refreshed > 0) {
+      this.spawnNote(x, y - 22, `¡Chapoteo refrescante! (${refreshed})`, '#93C5FD');
+    }
+  }
+
+  private tapSandAt(x: number, y: number) {
+    this.sandTapRipples.push({ x, y, life: 0, maxLife: 0.55, color: '#FDE68A' });
+    let reacted = 0;
+    for (const c of this.crabs) {
+      if (c.behavior === 'BURROWED_REST' || c.behavior === 'BURROWED_MOLTING') continue;
+      const d = dist(x, y, c.x, c.y);
+      if (d < 135) {
+        c.facing = Math.atan2(y - c.y, x - c.x) + Math.PI * 0.5;
+        if (c.species === 'FIDDLER' && c.sex === 'M' && c.behavior === 'FORAGING') {
+          c.behavior = 'WAVING';
+          c.behaviorTimer = 1.6;
+        } else if (c.behavior === 'FORAGING' && d > 28) {
+          c.targetX = x + randRange(-18, 18);
+          c.targetY = y + randRange(-18, 18);
+        }
+        reacted++;
+      }
+    }
+    if (this.selectedId && reacted === 0) {
+      this.selectedId = null;
+      this.selectedType = null;
+    }
+  }
+
+  private guideCrabTo(x: number, y: number) {
+    const isFree = (c: Crab) =>
+      c.behavior === 'FORAGING' || c.behavior === 'WAVING' || c.behavior === 'EMERGING';
+    let targetCrab: Crab | null = null;
+    if (this.selectedType === 'CRAB' && this.selectedId) {
+      const sel = this.crabs.find((c) => c.id === this.selectedId);
+      if (sel && isFree(sel)) targetCrab = sel;
+    }
+    if (!targetCrab) {
+      let bestDist = Infinity;
+      for (const c of this.crabs) {
+        if (!isFree(c)) continue;
+        const d = dist(x, y, c.x, c.y);
+        if (d < bestDist) {
+          bestDist = d;
+          targetCrab = c;
+        }
+      }
+    }
+    if (!targetCrab) {
+      soundEngine.playWarnTap();
+      this.spawnNote(x, y - 16, 'No hay cangrejos libres en superficie', '#FCA5A5');
+      return;
+    }
+
+    const depth = this.getWaterDepth(x, y);
+    const maxSafeDepth =
+      targetCrab.species === 'BLUE_ESTUARY' || targetCrab.evolutionBranch === 'AMPHIBIOUS'
+        ? 0.9
+        : targetCrab.species === 'HERMIT'
+        ? 0.45
+        : 0.3;
+    if (depth > maxSafeDepth) {
+      soundEngine.playWarnTap();
+      this.spawnNote(x, y - 16, `Agua muy profunda para ${targetCrab.name}`, '#93C5FD');
+      return;
+    }
+
+    this.selectedId = targetCrab.id;
+    this.selectedType = 'CRAB';
+    targetCrab.behavior = 'FORAGING';
+    targetCrab.targetX = x;
+    targetCrab.targetY = y;
+    targetCrab.behaviorTimer = 5.5;
+    this.sandTapRipples.push({ x, y, life: 0, maxLife: 0.7, color: '#86EFAC' });
+    if (depth > 0) this.spawnWaterRipple(x, y, 22, 0.65);
+    soundEngine.playDropFood();
+    this.spawnNote(x, y - 20, `Llamando a ${targetCrab.name}`, '#86EFAC');
+  }
+
+  private collectTideFind(index: number) {
+    const tf = this.tideFinds[index];
+    this.tideFinds.splice(index, 1);
+    soundEngine.playDiscovery();
+    if (this.getWaterDepth(tf.x, tf.y) > 0) {
+      this.spawnWaterRipple(tf.x, tf.y, 30, 0.8);
+      this.spawnWaterSplash(tf.x, tf.y, 8);
+    } else {
+      this.spawnSandBurst(tf.x, tf.y, 10, '#FDE68A');
+    }
+
+    if (tf.kind === 'CONCH' && this.giveShellToHermit(tf.x, tf.y)) {
+      return;
+    }
+
+    if (tf.kind === 'CONCH') {
+      const gain = this.grantNacar(12);
+      if (this.foodItems.length < 28) {
+        this.foodItems.push({ id: uid('fd'), x: tf.x, y: tf.y, kind: 'CALCIUM', amount: 1, age: 0 });
+      }
+      this.spawnNote(
+        tf.x,
+        tf.y - 24,
+        this.isTerrariumMode() ? `¡Caracola de poza! +${gain} nácar` : `¡Caracola de orilla! +${gain} nácar`,
+        '#FDE68A'
+      );
+    } else if (tf.kind === 'STARFISH') {
+      const gain = this.grantNacar(10);
+      for (const c of this.crabs) {
+        if (dist(tf.x, tf.y, c.x, c.y) < 165) {
+          c.happiness = clamp(c.happiness + 14, 0, 100);
+        }
+      }
+      this.spawnNote(tf.x, tf.y - 24, `¡Estrella de mar! +Felicidad y +${gain} nácar`, '#FDA4AF');
+    } else if (tf.kind === 'DRIFTWOOD') {
+      const gain = this.grantNacar(8);
+      if (this.foodItems.length < 28) {
+        this.foodItems.push({ id: uid('fd'), x: tf.x, y: tf.y, kind: 'DETRITUS', amount: 1, age: 0 });
+      }
+      this.spawnNote(tf.x, tf.y - 24, `¡Madera húmeda! +Detritus y +${gain} nácar`, '#A7F3D0');
+    } else {
+      const gain = this.grantNacar(22);
+      this.spawnNote(tf.x, tf.y - 24, `¡Ostra perlífera! +${gain} nácar`, '#F9A8D4');
+      this.recordLog(
+        'TESORO',
+        this.isTerrariumMode() ? 'Ostra perlífera de la poza' : 'Ostra perlífera de la marea',
+        this.isTerrariumMode()
+          ? `Recogiste una ostra perlífera junto a la poza del terrario (+${gain} nácar).`
+          : `Recogiste una ostra perlífera fresca en la orilla (+${gain} nácar).`
+      );
+    }
+  }
+
+  private giveShellToHermit(x: number, y: number): boolean {
+    let best: Crab | null = null;
+    let bestScore = Infinity;
+    for (const c of this.crabs) {
+      if (c.species !== 'HERMIT' || c.shellFit >= 0.75 || this.isBurrowedBehavior(c) || c.behavior === 'CARRIED') continue;
+      const score = c.shellFit * 400 + dist(x, y, c.x, c.y);
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    if (!best) return false;
+    const hermit = best;
+    // The hermit scuttles over to inspect and swap into the new conch
+    hermit.shellFit = 1;
+    hermit.happiness = clamp(hermit.happiness + 25, 0, 100);
+    hermit.stress = 0;
+    hermit.targetX = x;
+    hermit.targetY = y;
+    this.setEmote(hermit, 'STAR', 2.4);
+    this.gainBond(hermit, 10);
+    const gain = this.grantNacar(16);
+    soundEngine.playMoltComplete();
+    this.spawnSandBurst(hermit.x, hermit.y, 10, '#F5E6C8');
+    this.spawnNote(hermit.x, hermit.y - 30, `¡${hermit.name} estrena caracola! (+${gain} nácar · +vínculo)`, '#FDE68A');
+    this.recordLog(
+      'ECOSISTEMA',
+      `Mudanza de concha: ${hermit.name}`,
+      `Le entregaste una caracola más amplia a ${hermit.name}; su abdomen blando ya no está apretado (+${gain} nácar).`,
+      'HERMIT'
+    );
+    this.progressQuest('SHELL', 1);
+    return true;
+  }
+
+  private spawnTideFind() {
+    if (this.tideFinds.length >= 4) return;
+    const b = this.getCurrentBounds();
+    const kinds: TideFindKind[] = ['CONCH', 'STARFISH', 'DRIFTWOOD', 'PEARL_OYSTER'];
+    const weights = [0.38, 0.28, 0.22, 0.12];
+    let roll = Math.random();
+    let kind: TideFindKind = 'CONCH';
+    for (let i = 0; i < kinds.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) {
+        kind = kinds[i];
+        break;
+      }
+    }
+
+    const terrarium = this.isTerrariumMode();
+    const pool = this.getTerrariumPool();
+
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const x = terrarium
+        ? clamp(pool.cx + randRange(-pool.rx * 1.35, pool.rx * 0.95), b.minX + 26, b.maxX - 24)
+        : randRange(b.minX + 40, b.maxX - 24);
+      const y = terrarium
+        ? clamp(pool.cy + randRange(-pool.ry * 1.35, pool.ry * 0.95), b.minY + 26, b.maxY - 24)
+        : randRange(b.minY + 40, b.maxY - 24);
+      const depth = this.getWaterDepth(x, y);
+      const nearShore = depth > 0 && depth < 0.38;
+      const wetBeach = depth === 0 && this.moisture[this.gridIndexAt(x, y)] > (terrarium ? 0.46 : 0.56);
+      if ((nearShore || wetBeach) && this.tideFinds.every((t) => dist(x, y, t.x, t.y) > 65)) {
+        this.tideFinds.push({
+          id: uid('tf'),
+          x,
+          y,
+          kind,
+          bobOffset: Math.random() * Math.PI * 2,
+          age: 0,
+        });
+        return;
+      }
+    }
+  }
+
+  private updateHoveredHint() {
+    if (!this.pointerInside || this.paused || !this.isWithinUnlockedBounds(this.pointerX, this.pointerY)) {
+      this.hoveredHint = null;
+      return;
+    }
+    const x = this.pointerX;
+    const y = this.pointerY;
+
+    if (this.predator.active && this.predator.state !== 'LEAVING') {
+      const birdVisualY = this.predator.y - this.predator.diveAltitude * 78;
+      if (dist(x, y, this.predator.x, birdVisualY) < 62 || dist(x, y, this.predator.x, this.predator.y) < 52) {
+        this.hoveredHint = { x: this.predator.x, y: birdVisualY, r: 42, label: 'Clic: ahuyentar ave (+nácar)', color: '#FCA5A5' };
+        return;
+      }
+    }
+
+    for (const tf of this.tideFinds) {
+      if (dist(x, y, tf.x, tf.y) < 28) {
+        const labelMap: Record<TideFindKind, string> = {
+          CONCH: 'Recoger caracola (+nácar)',
+          STARFISH: 'Recoger estrella (+felicidad)',
+          DRIFTWOOD: 'Recoger madera (+detritus)',
+          PEARL_OYSTER: 'Recoger ostra perlífera (+nácar)',
+        };
+        this.hoveredHint = { x: tf.x, y: tf.y, r: 22, label: labelMap[tf.kind], color: '#FDE68A' };
+        return;
+      }
+    }
+
+    for (const bt of this.rewardBottles) {
+      if (dist(x, y, bt.x, bt.y) < 32) {
+        this.hoveredHint = {
+          x: bt.x,
+          y: bt.y,
+          r: 22,
+          label: bt.kind === 'PEARL_CHEST' ? 'Recoger cofre flotante (+Perlas)' : 'Recoger elixir (Frenesí ×2)',
+          color: '#F9A8D4',
+        };
+        return;
+      }
+    }
+
+    if (this.carriedCrabId) {
+      const depth = this.getWaterDepth(x, y);
+      this.hoveredHint = {
+        x,
+        y,
+        r: 20,
+        label: depth > 0 ? 'Suelta: chapuzón refrescante' : 'Suelta para dejarlo · Agita para lanzarlo suave',
+        color: '#93C5FD',
+      };
+      return;
+    }
+
+    if (this.activeTool === 'OBSERVE' || this.activeTool === 'DIG') {
+      const overCrab = this.crabs.some((c) => !this.isBurrowedBehavior(c) && dist(x, y, c.x, c.y) < 30);
+      if (!overCrab || this.activeTool === 'DIG') {
+        for (const m of this.moldPatches) {
+          if (dist(x, y, m.x, m.y) < m.radius + 12) {
+            this.hoveredHint = {
+              x: m.x,
+              y: m.y,
+              r: m.radius + 6,
+              label: this.activeTool === 'DIG' ? 'Excavar: eliminar hongo y airear' : 'Clic: raspar hongo (varias veces)',
+              color: '#D9F99D',
+            };
+            return;
+          }
+        }
+        const rotAge = this.getRotAge();
+        for (const f of this.foodItems) {
+          if (f.age > rotAge && dist(x, y, f.x, f.y) < 18) {
+            this.hoveredHint = { x: f.x, y: f.y, r: 14, label: 'Clic: retirar restos podridos', color: '#D6D3D1' };
+            return;
+          }
+        }
+      }
+    }
+
+    if (this.activeTool !== 'OBSERVE') {
+      this.hoveredHint = null;
+      return;
+    }
+
+    for (const c of this.crabs) {
+      if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && dist(x, y, c.x, c.y) < 34) {
+        const isSel = this.selectedType === 'CRAB' && this.selectedId === c.id;
+        this.hoveredHint = {
+          x: c.x,
+          y: c.y,
+          r: 25,
+          label:
+            c.behavior === 'SPARRING'
+              ? `Clic: separar a ${c.name}`
+              : isSel && c.careCooldown <= 0
+              ? `Clic: cuidar a ${c.name} · Arrastrar: cargar`
+              : `${c.name} · Clic: ver · Arrastrar: cargar`,
+          color: '#86EFAC',
+        };
+        return;
+      }
+    }
+
+    for (const b of this.burrows) {
+      if (dist(x, y, b.x, b.y) < 36) {
+        this.hoveredHint = {
+          x: b.x,
+          y: b.y,
+          r: b.radius + 10,
+          label: b.kind === 'TRAPPED' ? 'Madriguera sellada (rescatar con Pala)' : 'Inspeccionar madriguera',
+          color: b.kind === 'TRAPPED' ? '#FBBF24' : '#E6D5B8',
+        };
+        return;
+      }
+    }
+
+    for (const m of this.mangroves) {
+      if (Math.min(dist(x, y, m.x, m.y - 16), dist(x, y, m.x, m.y)) < 42) {
+        this.hoveredHint = {
+          x: m.x,
+          y: m.y - 20,
+          r: 36 * m.maturity,
+          label: (m.harvestCooldown ?? 0) <= 0 ? 'Sacudir mangle (+hoja fresca)' : 'Mecer follaje de mangle',
+          color: '#86EFAC',
+        };
+        return;
+      }
+    }
+
+    for (const dItem of this.decorItems) {
+      if (dist(x, y, dItem.x, dItem.y) < 30) {
+        this.hoveredHint = {
+          x: dItem.x,
+          y: dItem.y,
+          r: 24,
+          label:
+            dItem.kind === 'DECOR_ROCK'
+              ? 'Voltear roca (+anfípodos)'
+              : dItem.kind === 'CORAL'
+              ? 'Tocar coral (+felicidad)'
+              : 'Mover pradera (+oxígeno)',
+          color: '#67E8F9',
+        };
+        return;
+      }
+    }
+
+    for (const rk of this.calciumRocks) {
+      if (dist(x, y, rk.x, rk.y) < 30) {
+        this.hoveredHint = {
+          x: rk.x,
+          y: rk.y,
+          r: 26,
+          label: 'Raspar roca calcárea (+calcio)',
+          color: '#FEF08A',
+        };
+        return;
+      }
+    }
+
+    if (this.getWaterDepth(x, y) > 0) {
+      this.hoveredHint = {
+        x,
+        y,
+        r: 22,
+        label: this.isTerrariumMode() ? 'Chapoteo en poza (clic/arrastre)' : 'Chapoteo de marea (clic/arrastre)',
+        color: '#93C5FD',
+      };
+      return;
+    }
+
+    this.hoveredHint = null;
+  }
+
+  private performDig(x: number, y: number) {
+    if (this.isSubmerged(x, y)) {
+      this.spawnNote(x, y - 12, this.isTerrariumMode() ? 'Bajo el agua de la poza' : 'Bajo el agua de la marea', '#93C5FD');
+      soundEngine.playWarnTap();
+      return;
+    }
+
+    this.excavationsDone++;
+    this.counters.dug++;
+    soundEngine.playDig(1);
+    this.triggerShake(0.12, 3.2);
+
+    const digRadius = 32 + (this.shovelLevel - 1) * 12;
+    const nacarBonusMult = this.shovelLevel >= 2 ? 1.5 : 1;
+
+    const centerIdx = this.gridIndexAt(x, y);
+    this.craters[centerIdx] = 1.0;
+    this.oxygen[centerIdx] = clamp(this.oxygen[centerIdx] + 0.28, 0, 1);
+
+    const baseC = clamp(Math.floor(x / CELL_W), 0, GRID_COLS - 1);
+    const baseR = clamp(Math.floor(y / CELL_H), 0, GRID_ROWS - 1);
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const idx = clamp(baseR + dr, 0, GRID_ROWS - 1) * GRID_COLS + clamp(baseC + dc, 0, GRID_COLS - 1);
+        this.oxygen[idx] = clamp(this.oxygen[idx] + 0.14, 0, 1);
+      }
+    }
+
+    // 1. Check nearby burrows
+    let targetBurrow: Burrow | null = null;
+    let bestB = digRadius;
+    for (const b of this.burrows) {
+      const d = dist(x, y, b.x, b.y);
+      if (d < bestB) {
+        bestB = d;
+        targetBurrow = b;
+      }
+    }
+
+    const burstCol = targetBurrow ? BURROW_STYLE[targetBurrow.species].burstColor : '#D9C098';
+    this.spawnSandBurst(x, y, 16, burstCol);
+
+    if (targetBurrow) {
+      if (targetBurrow.hasExuvia) {
+        targetBurrow.hasExuvia = false;
+        const armoredExuviaBoost = this.crabs.some((c) => c.evolutionBranch === 'ARMORED' && c.evolutionTier >= 1) ? 1.35 : 1;
+        const gain = this.grantNacar(Math.round(14 * nacarBonusMult * armoredExuviaBoost));
+        this.foodItems.push({
+          id: uid('fd'),
+          x: targetBurrow.x + randRange(-14, 14),
+          y: targetBurrow.y + randRange(-14, 14),
+          kind: 'CALCIUM',
+          amount: 1,
+          age: 0,
+        });
+        soundEngine.playDiscovery();
+        this.spawnNote(targetBurrow.x, targetBurrow.y - 22, `+${gain} nácar · Exuvia rica en calcio`, '#FDE68A');
+        this.recordLog(
+          'TESORO',
+          'Exuvia calcificada recolectada',
+          `Caparazón mudado recuperado de una madriguera (+${gain} nácar y calcio puro).`
+        );
+      }
+
+      const occupant = targetBurrow.crabId ? this.crabs.find((c) => c.id === targetBurrow!.crabId) : null;
+      if (occupant) {
+        if (targetBurrow.kind === 'TRAPPED') {
+          targetBurrow.kind = 'REST';
+          targetBurrow.sealProgress = 0;
+          targetBurrow.crabId = null;
+          occupant.burrowId = null;
+          occupant.behavior = 'EMERGING';
+          occupant.behaviorTimer = 1.4;
+          occupant.health = clamp(occupant.health + 18, 0, 100);
+          occupant.hydration = clamp(occupant.hydration + 15, 0, 100);
+          this.rescuedCount++;
+          this.gainBond(occupant, 15);
+          this.setEmote(occupant, 'HEART', 2.5);
+          const gain = this.grantNacar(Math.round(20 * nacarBonusMult));
+          soundEngine.playDiscovery();
+          this.spawnNote(occupant.x, occupant.y - 28, `¡${occupant.name} rescatado! +${gain} nácar`, '#86EFAC');
+          this.recordLog(
+            'RESCATE',
+            `Rescate de ${occupant.name}`,
+            `Liberado de una madriguera sellada por arena reseca (+${gain} nácar).`,
+            occupant.species
+          );
+          this.selectedId = occupant.id;
+          this.selectedType = 'CRAB';
+          return;
+        }
+
+        if (targetBurrow.kind === 'MOLT') {
+          if (occupant.moltProgress < 0.85) {
+            targetBurrow.disturbedCount++;
+            if (targetBurrow.disturbedCount === 1) {
+              soundEngine.playWarnTap();
+              this.spawnNote(
+                targetBurrow.x,
+                targetBurrow.y - 24,
+                '¡Muda blanda activa! Espera a que endurezca',
+                '#FCA5A5'
+              );
+              this.selectedId = targetBurrow.id;
+              this.selectedType = 'BURROW';
+              return;
+            } else {
+              targetBurrow.kind = 'ABANDONED';
+              targetBurrow.sealProgress = 0;
+              targetBurrow.crabId = null;
+              occupant.burrowId = null;
+              occupant.behavior = 'FORAGING';
+              occupant.softShellTimer = 10;
+              occupant.health = clamp(occupant.health - 22, 10, 100);
+              occupant.hitFlash = 0.5;
+              soundEngine.playWarnTap();
+              this.spawnNote(occupant.x, occupant.y - 26, 'Muda interrumpida (-salud)', '#F87171');
+              return;
+            }
+          } else {
+            this.completeMoltForCrab(occupant, targetBurrow);
+            return;
+          }
+        }
+
+        targetBurrow.sealProgress = 0;
+        targetBurrow.crabId = null;
+        occupant.burrowId = null;
+        occupant.behavior = 'EMERGING';
+        occupant.behaviorTimer = 1.2;
+        const gain = this.grantNacar(Math.round(8 * nacarBonusMult));
+        soundEngine.playDiscovery();
+        this.spawnNote(occupant.x, occupant.y - 24, `¡Encontrado: ${occupant.name}! +${gain} nácar`, '#FDE68A');
+        this.selectedId = occupant.id;
+        this.selectedType = 'CRAB';
+        return;
+      } else if (targetBurrow.pellets > 0 || targetBurrow.sealProgress > 0.2) {
+        targetBurrow.sealProgress = 0;
+        targetBurrow.pellets = 0;
+        const gain = this.grantNacar(3);
+        this.spawnNote(targetBurrow.x, targetBurrow.y - 18, `Madriguera aireada +${gain} nácar`, '#E7E5E4');
+        return;
+      }
+    }
+
+    // 2. Check hidden buried spots
+    for (let i = 0; i < this.hiddenSpots.length; i++) {
+      const spot = this.hiddenSpots[i];
+      if (!spot.revealed && dist(x, y, spot.x, spot.y) < digRadius + 4) {
+        spot.revealed = true;
+        soundEngine.playDiscovery();
+        this.progressQuest('TREASURE', 1);
+        if (spot.kind === 'CALCIUM_SHELL') {
+          const gain = this.grantNacar(Math.round(16 * nacarBonusMult));
+          this.foodItems.push({ id: uid('fd'), x: spot.x, y: spot.y, kind: 'CALCIUM', amount: 1, age: 0 });
+          this.spawnNote(spot.x, spot.y - 24, `¡Concha fósil! +${gain} nácar`, '#FEF08A');
+          this.recordLog('TESORO', 'Tesoro hallado: Concha fósil', `Excavación fructífera con calcio mineral (+${gain} nácar).`);
+        } else if (spot.kind === 'PEARL_NACAR') {
+          const gain = this.grantNacar(Math.round(28 * nacarBonusMult));
+          this.spawnNote(spot.x, spot.y - 24, `¡Concha nacarada! +${gain} nácar`, '#FDE68A');
+          this.recordLog(
+            'TESORO',
+            'Tesoro hallado: Concha nacarada',
+            this.isTerrariumMode()
+              ? `Valioso hallazgo bajo el sustrato del terrario (+${gain} nácar).`
+              : `Valioso hallazgo bajo la arena del estuario (+${gain} nácar).`
+          );
+        } else if (spot.kind === 'BURIED_DETRITUS') {
+          const gain = this.grantNacar(Math.round(12 * nacarBonusMult));
+          this.foodItems.push({ id: uid('fd'), x: spot.x, y: spot.y, kind: 'DETRITUS', amount: 1, age: 0 });
+          this.spawnNote(spot.x, spot.y - 24, `¡Detritus orgánico! +${gain} nácar`, '#A7F3D0');
+          this.recordLog('TESORO', 'Depósito de detritus enterrado', `Reserva orgánica desenterrada para la colonia (+${gain} nácar).`);
+        } else if (spot.kind === 'DAMP_SPRING') {
+          const gain = this.grantNacar(Math.round(12 * nacarBonusMult));
+          this.boostMoistureRadius(spot.x, spot.y, 95, 0.45);
+          this.spawnNote(spot.x, spot.y - 24, `¡Bolsa freática! +${gain} nácar`, '#93C5FD');
+          this.recordLog('TESORO', 'Bolsa de agua freática abierta', `Hidrata naturalmente el sustrato cercano (+${gain} nácar).`);
+        } else if (spot.kind === 'LOST_JUVENILE') {
+          const pool: CrabSpecies[] = ['FIDDLER', 'LAND_RED', 'HERMIT'];
+          if (this.mapLevel >= 2) pool.push('GHOST');
+          if (this.mapLevel >= 3) pool.push('MANGROVE_TREE');
+          if (this.mapLevel >= 4) pool.push('BLUE_ESTUARY');
+          if (this.habitatTier >= 2 && this.discoveredSpecies.has('DECORATOR')) pool.push('DECORATOR');
+          const sp = pool[Math.floor(Math.random() * pool.length)];
+          const newborn = this.createCrab(sp, Math.random() > 0.5 ? 'M' : 'F', 'JUVENIL', spot.x, spot.y);
+          newborn.behavior = 'EMERGING';
+          newborn.behaviorTimer = 1.6;
+          newborn.bond = 15;
+          this.setEmote(newborn, 'HEART', 2.5);
+          this.crabs.push(newborn);
+          this.unlockSpecies(sp);
+          const gain = this.grantNacar(Math.round(22 * nacarBonusMult));
+          this.rescuedCount++;
+          this.spawnNote(spot.x, spot.y - 26, `¡Cría hallada: ${newborn.name}! +${gain} nácar`, '#86EFAC');
+          this.recordLog(
+            'RESCATE',
+            `Cría refugiada encontrada: ${newborn.name}`,
+            `Un juvenil de ${SPECIES_GUIDE[sp].commonName} emergió sano de la excavación (+${gain} nácar).`,
+            sp
+          );
+        }
+        this.hiddenSpots.splice(i, 1);
+        return;
+      }
+    }
+
+    this.spawnNote(x, y - 16, '+Oxigenación del suelo', '#D6D3D1');
+  }
+
+  private performFeed(x: number, y: number) {
+    if (this.isSubmerged(x, y)) {
+      this.spawnNote(x, y - 14, this.isTerrariumMode() ? 'Colócalo sobre el sustrato seco o húmedo' : 'La marea arrastraría el alimento', '#93C5FD');
+      soundEngine.playWarnTap();
+      return;
+    }
+    const info = FOOD_LABELS[this.activeFoodKind];
+    if (this.nacar < info.cost) {
+      this.spawnNote(x, y - 14, `Falta nácar (${info.cost})`, '#FCA5A5');
+      soundEngine.playWarnTap();
+      return;
+    }
+    this.nacar -= info.cost;
+    this.foodItems.push({
+      id: uid('fd'),
+      x,
+      y,
+      kind: this.activeFoodKind,
+      amount: 1,
+      age: 0,
+      byPlayer: true,
+    });
+    this.counters.fed++;
+    // Nearby crabs notice the food drop; gluttons and friends react immediately
+    for (const c of this.crabs) {
+      if (this.isBurrowedBehavior(c) || c.behavior === 'CARRIED') continue;
+      const d = dist(x, y, c.x, c.y);
+      const range = c.personality === 'GLOTON' ? 320 : 200;
+      if (d < range && c.behavior === 'FORAGING' && (c.hunger < 90 || c.personality === 'GLOTON')) {
+        c.targetX = x;
+        c.targetY = y;
+        c.pauseTimer = 0;
+        if (c.favoriteFood === this.activeFoodKind) this.setEmote(c, 'STAR', 1.2);
+      }
+    }
+    soundEngine.playDropFood();
+    this.spawnSandBurst(x, y, 6, this.activeFoodKind === 'CALCIUM' ? '#F5F5F4' : '#84CC16');
+  }
+
+  private performMist(x: number, y: number) {
+    this.boostMoistureRadius(x, y, 88, 0.36);
+    soundEngine.playMist();
+    this.counters.misted++;
+    for (const m of this.moldPatches) {
+      if (dist(x, y, m.x, m.y) < 90) m.radius = Math.min(34, m.radius + 1.5);
+    }
+
+    for (const c of this.crabs) {
+      if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && dist(x, y, c.x, c.y) < 90) {
+        c.hydration = clamp(c.hydration + 24, 0, 100);
+      }
+    }
+    for (const b of this.burrows) {
+      if (dist(x, y, b.x, b.y) < 88) {
+        b.moisture = clamp(b.moisture + 0.35, 0, 1);
+      }
+    }
+
+    for (let i = 0; i < 12; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = randRange(20, 75);
+      this.particles.push({
+        x: x + randRange(-24, 24),
+        y: y + randRange(-20, 20),
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 20,
+        size: randRange(2, 4),
+        color: '#93C5FD',
+        alpha: 0.85,
+        life: 0,
+        maxLife: randRange(0.35, 0.65),
+        gravity: 90,
+      });
+    }
+  }
+
+  private performPlant(x: number, y: number) {
+    const cost = 24;
+    if (this.nacar < cost) {
+      this.spawnNote(x, y - 16, `Necesitas ${cost} nácar para plantar mangle`, '#FCA5A5');
+      soundEngine.playWarnTap();
+      return;
+    }
+    const elev = this.sampleElevation(x, y);
+    if (elev < 0.34 || !this.isValidLand(x, y)) {
+      this.spawnNote(x, y - 16, 'Planta en tierra firme o borde húmedo', '#FDE68A');
+      soundEngine.playWarnTap();
+      return;
+    }
+    for (const m of this.mangroves) {
+      if (dist(x, y, m.x, m.y) < 62) {
+        this.spawnNote(x, y - 16, 'Demasiado cerca de otro mangle', '#FDE68A');
+        soundEngine.playWarnTap();
+        return;
+      }
+    }
+    this.nacar -= cost;
+    this.mangroves.push({
+      id: uid('mng'),
+      x,
+      y,
+      maturity: 0.38,
+      swayOffset: Math.random() * Math.PI * 2,
+      leafDropTimer: 6,
+    });
+    soundEngine.playPlant();
+    this.spawnNote(x, y - 24, '¡Mangle plantado! +Capacidad y refugio', '#86EFAC');
+    this.spawnSandBurst(x, y, 10, '#4ADE80');
+  }
+
+  private performDecor(x: number, y: number) {
+    const kind = this.activeDecorKind;
+    const info = DECOR_LABELS[kind];
+    if (this.nacar < info.cost) {
+      this.spawnNote(x, y - 16, `Necesitas ${info.cost} nácar para colocar ${info.label.toLowerCase()}`, '#FCA5A5');
+      soundEngine.playWarnTap();
+      return;
+    }
+
+    const elev = this.sampleElevation(x, y);
+    const depth = this.getWaterDepth(x, y);
+    const idx = this.gridIndexAt(x, y);
+    const moist = this.moisture[idx];
+
+    if (info.zone === 'WATER_OR_SHORE' && depth <= 0 && elev > 0.56 && moist < 0.52) {
+      this.spawnNote(
+        x,
+        y - 16,
+        this.isTerrariumMode()
+          ? 'Coloca corales o algas en la poza o zona húmeda'
+          : 'Coloca corales o vegetación en agua o orilla húmeda',
+        '#93C5FD'
+      );
+      soundEngine.playWarnTap();
+      return;
+    }
+
+    if (
+      this.decorItems.some((d) => dist(x, y, d.x, d.y) < 30) ||
+      this.mangroves.some((m) => dist(x, y, m.x, m.y) < 36) ||
+      this.burrows.some((b) => dist(x, y, b.x, b.y) < 28)
+    ) {
+      this.spawnNote(x, y - 16, 'Espacio ocupado · Elige otro punto libre', '#FDE68A');
+      soundEngine.playWarnTap();
+      return;
+    }
+
+    this.nacar -= info.cost;
+    this.decorItems.push({
+      id: uid('dcr'),
+      x,
+      y,
+      kind,
+      variant: Math.floor(Math.random() * 3),
+      swayOffset: Math.random() * Math.PI * 2,
+      radius: kind === 'DECOR_ROCK' ? 19 : 21,
+    });
+
+    soundEngine.playDecorPlace();
+    if (depth > 0) {
+      this.spawnWaterRipple(x, y, 34, 0.78);
+      this.spawnWaterSplash(x, y, 8);
+    } else {
+      const burstCol = kind === 'CORAL' ? '#FB7185' : kind === 'SEAGRASS' ? '#4ADE80' : '#D6D3D1';
+      this.spawnSandBurst(x, y, 9, burstCol);
+    }
+
+    let cheered = 0;
+    for (const c of this.crabs) {
+      if (dist(x, y, c.x, c.y) < 155) {
+        c.happiness = clamp(c.happiness + 18, 0, 100);
+        cheered++;
+      }
+    }
+
+    this.spawnNote(
+      x,
+      y - 24,
+      cheered > 0 ? `¡${info.label} colocado! +Felicidad (${cheered})` : `¡${info.label} colocado!`,
+      '#86EFAC'
+    );
+
+    if (this.decorItems.length <= 3 || this.decorItems.length % 3 === 0) {
+      this.recordLog(
+        'ECOSISTEMA',
+        `Hábitat embellecido: ${info.label}`,
+        `Se colocó ${info.label.toLowerCase()} en el ${this.isTerrariumMode() ? 'terrario' : 'estuario'} (${this.decorItems.length} elementos naturales activos).`
+      );
+    }
+  }
+
+  private boostMoistureRadius(x: number, y: number, radiusPx: number, amount: number) {
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const cx = (c + 0.5) * CELL_W;
+        const cy = (r + 0.5) * CELL_H;
+        const d = dist(x, y, cx, cy);
+        if (d < radiusPx) {
+          const idx = r * GRID_COLS + c;
+          const falloff = 1 - d / radiusPx;
+          this.moisture[idx] = clamp(this.moisture[idx] + amount * falloff, 0, 1);
+        }
+      }
+    }
+  }
+
+  private completeMoltForCrab(crab: Crab, burrow: Burrow) {
+    const promoted = nextStage(crab.stage);
+    if (promoted) {
+      crab.stage = promoted;
+    }
+    crab.growthProgress = 0;
+    crab.moltProgress = 0;
+    crab.moltCount++;
+    crab.calcium = clamp(crab.calcium - 30, 20, 100);
+    crab.softShellTimer = crab.evolutionBranch === 'ARMORED' ? 5.5 : 9;
+    crab.health = clamp(crab.health + 22, 0, 100);
+
+    burrow.kind = 'ABANDONED';
+    burrow.crabId = null;
+    burrow.sealProgress = 0;
+    burrow.hasExuvia = true;
+    burrow.disturbedCount = 0;
+
+    crab.burrowId = null;
+    crab.behavior = 'EMERGING';
+    crab.behaviorTimer = 1.6;
+
+    this.moltsCompleted++;
+    this.progressQuest('MOLT', 1);
+    this.setEmote(crab, 'STAR', 2.2);
+    if (crab.species === 'HERMIT' && promoted) {
+      crab.shellFit = clamp(crab.shellFit - 0.5, 0.1, 1);
+      if (crab.shellFit < 0.75) {
+        this.spawnNote(crab.x, crab.y - 44, `${crab.name} creció: su concha le queda apretada · Recoge una caracola`, '#FDBA74');
+      }
+    }
+    const bonusBase = crab.species === 'BLUE_ESTUARY' ? 36 : crab.species === 'COCONUT' ? 44 : 24;
+    const bonus = this.grantNacar(bonusBase);
+    soundEngine.playMoltComplete();
+    this.spawnNote(
+      crab.x,
+      crab.y - 28,
+      `¡Ecdisis completa! ${crab.name} es ${STAGE_LABELS[crab.stage]} (+${bonus} nácar)`,
+      '#FDE68A'
+    );
+    this.recordLog(
+      'MUDA',
+      `Muda exitosa: ${crab.name}`,
+      `${SPECIES_GUIDE[crab.species].commonName} completó su ecdisis #${crab.moltCount} y alcanzó etapa ${STAGE_LABELS[crab.stage]} (+${bonus} nácar).`,
+      crab.species
+    );
+
+    // Evolutionary mutation check across repeated successful molt cycles
+    if (crab.moltCount >= 2 && crab.evolutionTier === 0) {
+      const branch = this.resolveEvolutionBranch(crab);
+      crab.evolutionBranch = branch;
+      crab.evolutionTier = 1;
+      this.unlockedEvolutionNodes.add(`${branch}_1`);
+      const node = EVOLUTION_TREE[branch].nodes[0];
+      this.spawnSandBurst(crab.x, crab.y, 12, node.accentHex);
+      this.spawnNote(crab.x, crab.y - 46, `¡Mutación! ${crab.name}: ${node.title}`, node.accentHex);
+      this.recordLog(
+        'EVOLUCION',
+        `Mutación evolutiva: ${crab.name} (${node.title})`,
+        `Tras ${crab.moltCount} mudas exitosas desarrolló ${node.title}. ${node.survivalEffect}`,
+        crab.species
+      );
+    } else if (crab.moltCount >= 4 && crab.evolutionTier === 1) {
+      const branch = crab.evolutionBranch === 'NONE' ? this.resolveEvolutionBranch(crab) : crab.evolutionBranch;
+      crab.evolutionBranch = branch;
+      crab.evolutionTier = 2;
+      this.unlockedEvolutionNodes.add(`${branch}_2`);
+      const node = EVOLUTION_TREE[branch].nodes[1];
+      this.spawnSandBurst(crab.x, crab.y, 15, node.accentHex);
+      this.spawnNote(crab.x, crab.y - 48, `¡Forma cumbre! ${crab.name}: ${node.title}`, node.accentHex);
+      this.recordLog(
+        'EVOLUCION',
+        `Evolución cumbre: ${crab.name} (${node.title})`,
+        `Tras ${crab.moltCount} mudas exitosas alcanzó ${node.title}. ${node.survivalEffect}`,
+        crab.species
+      );
+    }
+  }
+
+  private spawnHiddenSpot(forceNacar = false) {
+    const b = this.getCurrentBounds();
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const x = randRange(b.minX + 35, b.maxX - 95);
+      const y = randRange(b.minY + 35, b.maxY - 45);
+      if (!this.isValidLand(x, y)) continue;
+      if (this.burrows.some((br) => dist(x, y, br.x, br.y) < 55)) continue;
+      if (this.hiddenSpots.some((h) => dist(x, y, h.x, h.y) < 75)) continue;
+
+      let kind: HiddenSpot['kind'] = 'CALCIUM_SHELL';
+      let clueType: HiddenSpot['clueType'] = 'GLINT';
+      if (forceNacar) {
+        kind = 'PEARL_NACAR';
+        clueType = 'GLINT';
+      } else {
+        const roll = Math.random();
+        if (roll < 0.3) {
+          kind = 'CALCIUM_SHELL';
+          clueType = 'GLINT';
+        } else if (roll < 0.56) {
+          kind = 'BURIED_DETRITUS';
+          clueType = 'DIMPLE';
+        } else if (roll < 0.76) {
+          kind = 'DAMP_SPRING';
+          clueType = 'BUBBLES';
+        } else if (roll < 0.9) {
+          kind = 'PEARL_NACAR';
+          clueType = 'GLINT';
+        } else {
+          kind = 'LOST_JUVENILE';
+          clueType = 'DIMPLE';
+        }
+      }
+
+      this.hiddenSpots.push({
+        id: uid('hid'),
+        x,
+        y,
+        kind,
+        clueType,
+        revealed: false,
+      });
+      return;
+    }
+  }
+
+  // ==================== ECONOMY, BOTTLES, AUTO-COLLECTOR ====================
+  private updateEconomyTimers(dt: number) {
+    if (this.frenzyTimer > 0) {
+      this.frenzyTimer = Math.max(0, this.frenzyTimer - dt);
+      if (this.frenzyTimer === 0) this.spawnNote(WORLD_W * 0.5, 112, 'Frenesí de Nácar terminado', '#E6D5B8');
+    }
+    if (this.frenzyCooldown > 0) this.frenzyCooldown = Math.max(0, this.frenzyCooldown - dt);
+    if (this.moltBoostTimer > 0) {
+      this.moltBoostTimer = Math.max(0, this.moltBoostTimer - dt);
+      if (this.moltBoostTimer === 0) this.spawnNote(WORLD_W * 0.5, 112, 'Pulso de Ecdisis terminado', '#E6D5B8');
+    }
+    if (this.moltBoostCooldown > 0) this.moltBoostCooldown = Math.max(0, this.moltBoostCooldown - dt);
+
+    this.passiveHarvestTimer += dt;
+    if (this.passiveHarvestTimer >= PASSIVE_CYCLE_SEC) {
+      this.passiveHarvestTimer -= PASSIVE_CYCLE_SEC;
+      const amount = Math.round(this.computePassiveCycleNacar());
+      if (amount > 0) {
+        this.nacar += amount;
+        this.passiveNoteTick++;
+        if (this.passiveNoteTick % 3 === 0) {
+          this.spawnNote(WORLD_W * 0.5, WORLD_H - 90, `Cosecha pasiva de la colonia +${amount} nácar`, '#FDE68A');
+        }
+      }
+    }
+
+    if (this.hasAutoCollector) {
+      this.autoCollectorTimer -= dt;
+      if (this.autoCollectorTimer <= 0) {
+        this.autoCollectorTimer = 7;
+        this.runAutoCollector();
+      }
+    }
+  }
+
+  private runAutoCollector() {
+    if (this.rewardBottles.length > 0) {
+      this.collectRewardBottle(0);
+      return;
+    }
+    if (this.tideFinds.length > 0) {
+      this.collectTideFind(0);
+      return;
+    }
+    const exuviaBurrow = this.burrows.find((b) => b.hasExuvia && !b.crabId);
+    if (exuviaBurrow) {
+      exuviaBurrow.hasExuvia = false;
+      const gain = this.grantNacar(10);
+      this.spawnNote(exuviaBurrow.x, exuviaBurrow.y - 22, `Pinza automática: exuvia recogida +${gain} nácar`, '#67E8F9');
+      return;
+    }
+    const rotten = this.foodItems.find((f) => f.age > this.getRotAge());
+    if (rotten) {
+      this.foodItems = this.foodItems.filter((f) => f.id !== rotten.id);
+      this.spawnNote(rotten.x, rotten.y - 18, 'Pinza automática: restos podridos retirados', '#67E8F9');
+      return;
+    }
+    const thirsty = this.crabs.find(
+      (c) => !this.isBurrowedBehavior(c) && c.behavior !== 'CARRIED' && c.careCooldown <= 0 && c.hydration < 45
+    );
+    if (thirsty) {
+      thirsty.hydration = clamp(thirsty.hydration + 14, 0, 100);
+      thirsty.careCooldown = 14;
+      this.spawnNote(thirsty.x, thirsty.y - 24, `Pinza automática: branquias de ${thirsty.name} limpias`, '#67E8F9');
+    }
+  }
+
+  private spawnRewardBottle() {
+    if (this.rewardBottles.length >= 2) return;
+    const terrarium = this.isTerrariumMode();
+    const pool = this.getTerrariumPool();
+    const b = this.getCurrentBounds();
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const x = terrarium
+        ? pool.cx + randRange(-pool.rx * 0.6, pool.rx * 0.6)
+        : randRange(Math.max(b.minX + 40, WORLD_W * 0.55), b.maxX - 30);
+      const y = terrarium ? pool.cy + randRange(-pool.ry * 0.55, pool.ry * 0.55) : randRange(b.minY + 40, b.maxY - 30);
+      if (this.getWaterDepth(x, y) > 0.15) {
+        this.rewardBottles.push({
+          id: uid('btl'),
+          x,
+          y,
+          bobOffset: Math.random() * Math.PI * 2,
+          age: 0,
+          kind: Math.random() < 0.65 ? 'PEARL_CHEST' : 'FRENZY_ELIXIR',
+        });
+        return;
+      }
+    }
+  }
+
+  private updateRewardBottles(dt: number) {
+    this.bottleSpawnTimer -= dt;
+    if (this.bottleSpawnTimer <= 0) {
+      this.bottleSpawnTimer = randRange(38, 60);
+      this.spawnRewardBottle();
+    }
+    for (let i = this.rewardBottles.length - 1; i >= 0; i--) {
+      const bt = this.rewardBottles[i];
+      bt.age += dt;
+      const flow = this.getWaterFlow(bt.x, bt.y);
+      const nx = bt.x + flow.fx * dt * 0.25;
+      const ny = bt.y + flow.fy * dt * 0.25;
+      if (this.getWaterDepth(nx, ny) > 0.08) {
+        bt.x = nx;
+        bt.y = ny;
+      }
+      if (bt.age > 45) {
+        this.rewardBottles.splice(i, 1);
+      }
+    }
+  }
+
+  private collectRewardBottle(index: number) {
+    const bt = this.rewardBottles[index];
+    if (!bt) return;
+    this.rewardBottles.splice(index, 1);
+    this.spawnWaterRipple(bt.x, bt.y, 34, 0.85);
+    this.spawnWaterSplash(bt.x, bt.y, 8);
+    soundEngine.playDiscovery();
+    if (bt.kind === 'PEARL_CHEST') {
+      const pearls = this.grantPearls(randRange(2, 4.4));
+      const nac = this.grantNacar(10);
+      this.spawnNote(bt.x, bt.y - 26, `¡Cofre de la marea! +${pearls} Perlas · +${nac} nácar`, '#F9A8D4');
+      this.recordLog('TESORO', 'Cofre flotante recuperado', `Contenía ${pearls} Perlas y ${nac} nácar.`);
+    } else if (this.frenzyTimer <= 0) {
+      this.frenzyTimer = 20;
+      this.spawnNote(bt.x, bt.y - 26, '¡Elixir de frenesí! Nácar ×2 durante 20s', '#FDE68A');
+    } else {
+      const pearls = this.grantPearls(2);
+      this.spawnNote(bt.x, bt.y - 26, `Elixir convertido en +${pearls} Perlas`, '#F9A8D4');
+    }
+  }
+
+  // ==================== MOLD & ROT CHALLENGE ====================
+  private getRotAge(): number {
+    return 60 / Math.max(1, this.getDifficultyMultiplier() * 0.85);
+  }
+
+  private updateMold(dt: number) {
+    const difficulty = this.getDifficultyMultiplier();
+    const maxMold = 3 + this.habitatTier + Math.floor(this.prestigeCycles * 0.5);
+    this.moldCheckTimer -= dt;
+    if (this.moldCheckTimer <= 0) {
+      this.moldCheckTimer = randRange(4, 7) / difficulty;
+      if (this.moldPatches.length < maxMold) {
+        const rottenFood = this.foodItems.filter((f) => f.age > this.getRotAge());
+        let spawnX = -1;
+        let spawnY = -1;
+        if (rottenFood.length > 0 && Math.random() < 0.55) {
+          const f = rottenFood[Math.floor(Math.random() * rottenFood.length)];
+          spawnX = f.x + randRange(-12, 12);
+          spawnY = f.y + randRange(-12, 12);
+        } else {
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const idx = Math.floor(Math.random() * this.moisture.length);
+            if (this.moisture[idx] > 0.84 && this.oxygen[idx] < 0.4) {
+              const cx = ((idx % GRID_COLS) + randRange(0.2, 0.8)) * CELL_W;
+              const cy = (Math.floor(idx / GRID_COLS) + randRange(0.2, 0.8)) * CELL_H;
+              if (Math.random() < 0.3 * difficulty) {
+                spawnX = cx;
+                spawnY = cy;
+              }
+              break;
+            }
+          }
+        }
+        if (
+          spawnX >= 0 &&
+          this.isValidLand(spawnX, spawnY) &&
+          this.moldPatches.every((m) => dist(spawnX, spawnY, m.x, m.y) > 40)
+        ) {
+          this.moldPatches.push({ id: uid('mld'), x: spawnX, y: spawnY, radius: 8, age: 0 });
+          if (this.moldPatches.length === 1) {
+            this.spawnNote(spawnX, spawnY - 24, 'Brotó un hongo: sustrato muy húmedo y sin oxígeno. Ráspalo o excava', '#D9F99D');
+          }
+        }
+      }
+    }
+
+    for (let i = this.moldPatches.length - 1; i >= 0; i--) {
+      const m = this.moldPatches[i];
+      m.age += dt;
+      const idx = this.gridIndexAt(m.x, m.y);
+      const wet = this.moisture[idx] > 0.6;
+      const grow = wet ? 0.35 : -0.25;
+      m.radius = clamp(m.radius + dt * grow * difficulty, 0, 34);
+      this.oxygen[idx] = clamp(this.oxygen[idx] - dt * 0.004, 0.12, 1);
+      if (m.radius <= 2 || this.isSubmerged(m.x, m.y)) {
+        this.moldPatches.splice(i, 1);
+      }
+    }
+  }
+
+  private tryCleanAt(x: number, y: number, isDig: boolean): boolean {
+    if (!isDig) {
+      // Let crab clicks win over cleaning in Observe mode
+      for (const c of this.crabs) {
+        if (!this.isBurrowedBehavior(c) && dist(x, y, c.x, c.y) < 30) return false;
+      }
+    }
+    for (let i = 0; i < this.moldPatches.length; i++) {
+      const m = this.moldPatches[i];
+      if (dist(x, y, m.x, m.y) < m.radius + 12) {
+        if (isDig) {
+          this.moldPatches.splice(i, 1);
+          const idx = this.gridIndexAt(m.x, m.y);
+          this.oxygen[idx] = clamp(this.oxygen[idx] + 0.3, 0, 1);
+          this.moisture[idx] = clamp(this.moisture[idx] - 0.2, 0, 1);
+          soundEngine.playDig(0.6);
+          this.spawnSandBurst(m.x, m.y, 12, '#D9F99D');
+          const gain = this.grantNacar(5);
+          this.counters.cleaned++;
+          this.progressQuest('CLEAN', 1);
+          this.spawnNote(m.x, m.y - 22, `Hongo removido y suelo aireado +${gain} nácar`, '#D9F99D');
+          return true;
+        }
+        m.radius -= 11;
+        this.spawnSandBurst(m.x, m.y, 6, '#ECFCCB');
+        soundEngine.playMist();
+        if (m.radius <= 6) {
+          this.moldPatches.splice(i, 1);
+          const gain = this.grantNacar(4);
+          this.counters.cleaned++;
+          this.progressQuest('CLEAN', 1);
+          this.spawnNote(m.x, m.y - 22, `Hongo raspado +${gain} nácar`, '#D9F99D');
+        } else {
+          this.spawnNote(m.x, m.y - 22, 'Raspando hongo… (otra vez)', '#ECFCCB');
+        }
+        return true;
+      }
+    }
+    const rotAge = this.getRotAge();
+    for (let i = 0; i < this.foodItems.length; i++) {
+      const f = this.foodItems[i];
+      if (f.age > rotAge && dist(x, y, f.x, f.y) < 18) {
+        this.foodItems.splice(i, 1);
+        const gain = this.grantNacar(2);
+        this.counters.cleaned++;
+        this.progressQuest('CLEAN', 1);
+        soundEngine.playDropFood();
+        this.spawnSandBurst(f.x, f.y, 5, '#78716C');
+        this.spawnNote(f.x, f.y - 18, `Restos podridos retirados +${gain} nácar`, '#D6D3D1');
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private endSpar(c: Crab) {
+    const other = c.sparPartnerId ? this.crabs.find((o) => o.id === c.sparPartnerId) : null;
+    for (const cr of other ? [c, other] : [c]) {
+      cr.sparPartnerId = null;
+      if (cr.behavior === 'SPARRING') {
+        cr.behavior = 'FORAGING';
+        cr.behaviorTimer = randRange(2, 4);
+        cr.targetX = cr.x + randRange(-60, 60);
+        cr.targetY = cr.y + randRange(-50, 50);
+      }
+    }
+  }
+
+  // ==================== SHOP STATE ====================
+  public getShopItemState(itemId: ShopItemId): ShopItemState {
+    const entry = SHOP_CATALOG.find((s) => s.id === itemId);
+    const nacarItem = (cost: number, label: string, disabled = false): ShopItemState => ({
+      cost,
+      currency: 'NACAR',
+      disabled: disabled || this.nacar < cost,
+      label: `${label} · ${cost} nácar`,
+    });
+    const pearlItem = (cost: number, label: string, disabled = false): ShopItemState => ({
+      cost,
+      currency: 'PERLAS',
+      disabled: disabled || this.pearls < cost,
+      label: `${label} · ${cost} Perlas`,
+    });
+    if (entry?.minHabitatTier && this.habitatTier < entry.minHabitatTier) {
+      return { cost: 0, currency: 'NACAR', disabled: true, label: `Requiere Hábitat ${entry.minHabitatTier}` };
+    }
+    switch (itemId) {
+      case 'EXPAND_MAP': {
+        if (this.mapLevel >= 4) return { cost: 0, currency: 'NACAR', disabled: true, label: 'Máximo alcanzado' };
+        const next = (this.mapLevel + 1) as MapLevel;
+        return nacarItem(this.getScaledShopCost(MAP_LEVEL_INFO[next].upgradeCost), 'Expandir');
+      }
+      case 'UPGRADE_SHOVEL':
+        if (this.shovelLevel >= 3) return { cost: 0, currency: 'NACAR', disabled: true, label: 'Nivel máximo' };
+        return nacarItem(this.getScaledShopCost(this.shovelLevel === 1 ? 65 : 115), `Mejorar (Nv.${this.shovelLevel + 1})`);
+      case 'MIST_SPRINKLER':
+        if (this.hasSprinkler) return { cost: 0, currency: 'NACAR', disabled: true, label: 'Instalado' };
+        return nacarItem(this.getScaledShopCost(85), 'Comprar');
+      case 'CALCIUM_ROCK':
+        return nacarItem(this.getScaledShopCost(55), 'Colocar');
+      case 'AUTO_COLLECTOR':
+        if (this.hasAutoCollector) return { cost: 0, currency: 'PERLAS', disabled: true, label: 'Instalada' };
+        return pearlItem(24, 'Instalar');
+      case 'TIME_SKIP':
+        return pearlItem(12, 'Saltar');
+      case 'BOOST_FRENZY':
+        if (this.frenzyTimer > 0) return { cost: 0, currency: 'PERLAS', disabled: true, label: `Activo (${Math.ceil(this.frenzyTimer)}s)` };
+        if (this.frenzyCooldown <= 0) return { cost: 0, currency: 'PERLAS', disabled: false, label: 'Activar gratis' };
+        return pearlItem(8, `Recargar (${Math.ceil(this.frenzyCooldown)}s)`);
+      case 'BOOST_MOLT':
+        if (this.moltBoostTimer > 0) return { cost: 0, currency: 'PERLAS', disabled: true, label: `Activo (${Math.ceil(this.moltBoostTimer)}s)` };
+        if (this.moltBoostCooldown <= 0) return { cost: 0, currency: 'PERLAS', disabled: false, label: 'Activar gratis' };
+        return pearlItem(10, `Recargar (${Math.ceil(this.moltBoostCooldown)}s)`);
+      default: {
+        const base = entry?.cost ?? 0;
+        const speciesByItem: Partial<Record<ShopItemId, CrabSpecies>> = {
+          ADOPT_GHOST: 'GHOST',
+          ADOPT_MANGROVE: 'MANGROVE_TREE',
+          ADOPT_DECORATOR: 'DECORATOR',
+          ADOPT_BLUE: 'BLUE_ESTUARY',
+          ADOPT_COCONUT: 'COCONUT',
+        };
+        const sp = speciesByItem[itemId];
+        const full = this.crabs.length + 2 > this.getMaxPopulation() + 4;
+        if (full) return { cost: 0, currency: 'NACAR', disabled: true, label: 'Colonia llena · Planta mangles o expande' };
+        const owned = sp ? this.crabs.some((c) => c.species === sp) : false;
+        return nacarItem(this.getScaledShopCost(base), owned ? 'Añadir más' : 'Adoptar');
+      }
+    }
+  }
+
+  public getMaxPopulation(): number {
+    return 9 + this.mangroves.length * 2 + MAP_LEVEL_INFO[this.mapLevel].maxCrabsBonus;
+  }
+
+  // ==================== SAVE / LOAD ====================
+  public saveGame() {
+    if (this.gameOverReason) return;
+    try {
+      const data = {
+        version: SAVE_VERSION,
+        savedAt: Date.now(),
+        day: this.day,
+        timeOfDay: this.timeOfDay,
+        weather: this.weather,
+        weatherTimer: this.weatherTimer,
+        mapLevel: this.mapLevel,
+        habitatTier: this.habitatTier,
+        prestigeCycles: this.prestigeCycles,
+        evolutionFocus: this.evolutionFocus,
+        unlockedEvolutionNodes: Array.from(this.unlockedEvolutionNodes),
+        discoveredSpecies: Array.from(this.discoveredSpecies),
+        nacar: this.nacar,
+        pearls: this.pearls,
+        frenzyCooldown: this.frenzyCooldown,
+        moltBoostCooldown: this.moltBoostCooldown,
+        hasAutoCollector: this.hasAutoCollector,
+        shovelLevel: this.shovelLevel,
+        hasSprinkler: this.hasSprinkler,
+        excavationsDone: this.excavationsDone,
+        moltsCompleted: this.moltsCompleted,
+        rescuedCount: this.rescuedCount,
+        victoryReached: this.victoryReached,
+        freeMode: this.freeMode,
+        nameCounter: this.nameCounter,
+        counters: this.counters,
+        quests: this.quests.filter((q) => !q.done),
+        crabs: this.crabs.map((c) => ({ ...c, behavior: c.behavior === 'CARRIED' || c.behavior === 'SPARRING' ? 'FORAGING' : c.behavior, sparPartnerId: null })),
+        burrows: this.burrows,
+        hiddenSpots: this.hiddenSpots,
+        foodItems: this.foodItems,
+        tideFinds: this.tideFinds,
+        mangroves: this.mangroves,
+        calciumRocks: this.calciumRocks,
+        decorItems: this.decorItems,
+        moldPatches: this.moldPatches,
+        elevation: Array.from(this.elevation),
+        moisture: Array.from(this.moisture),
+        oxygen: Array.from(this.oxygen),
+        biofilm: Array.from(this.biofilm),
+      };
+      window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // Ignore quota or serialization errors
+    }
+  }
+
+  public loadGame(): boolean {
+    try {
+      const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
+      if (!raw) return false;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const d: any = JSON.parse(raw);
+      if (!d || d.version !== SAVE_VERSION || !Array.isArray(d.crabs)) return false;
+
+      this.habitatTier = d.habitatTier;
+      this.prestigeCycles = d.prestigeCycles;
+      this.resetWorld(false, true);
+
+      this.day = d.day;
+      this.timeOfDay = d.timeOfDay;
+      this.weather = d.weather;
+      this.weatherTimer = d.weatherTimer;
+      this.mapLevel = d.mapLevel;
+      this.evolutionFocus = d.evolutionFocus;
+      this.unlockedEvolutionNodes = new Set(d.unlockedEvolutionNodes);
+      this.discoveredSpecies = new Set(d.discoveredSpecies);
+      this.pendingUnlockSpecies = null;
+      this.nacar = d.nacar;
+      this.pearls = d.pearls;
+      this.frenzyCooldown = d.frenzyCooldown ?? 0;
+      this.moltBoostCooldown = d.moltBoostCooldown ?? 0;
+      this.hasAutoCollector = !!d.hasAutoCollector;
+      this.shovelLevel = d.shovelLevel;
+      this.hasSprinkler = !!d.hasSprinkler;
+      this.excavationsDone = d.excavationsDone;
+      this.moltsCompleted = d.moltsCompleted;
+      this.rescuedCount = d.rescuedCount;
+      this.victoryReached = !!d.victoryReached;
+      this.freeMode = !!d.freeMode;
+      this.nameCounter = d.nameCounter ?? 0;
+      this.counters = { ...this.counters, ...d.counters };
+      this.quests = Array.isArray(d.quests) ? d.quests : [];
+      while (this.quests.length < 3) this.addQuest();
+      this.crabs = d.crabs;
+      this.burrows = d.burrows ?? [];
+      this.hiddenSpots = d.hiddenSpots ?? [];
+      this.foodItems = d.foodItems ?? [];
+      this.tideFinds = d.tideFinds ?? [];
+      this.mangroves = d.mangroves ?? [];
+      this.calciumRocks = d.calciumRocks ?? [];
+      this.decorItems = d.decorItems ?? [];
+      this.moldPatches = d.moldPatches ?? [];
+      const restore = (target: Float32Array, src: unknown) => {
+        if (Array.isArray(src) && src.length === target.length) target.set(src as number[]);
+      };
+      restore(this.elevation, d.elevation);
+      restore(this.moisture, d.moisture);
+      restore(this.oxygen, d.oxygen);
+      restore(this.biofilm, d.biofilm);
+      this.paintBaseTerrain();
+      if (this.isTerrariumMode()) {
+        const pool = this.getTerrariumPool();
+        for (const fish of this.marineFish) {
+          fish.x = pool.cx + randRange(-pool.rx * 0.5, pool.rx * 0.5);
+          fish.y = pool.cy + randRange(-pool.ry * 0.5, pool.ry * 0.5);
+        }
+      }
+      this.emitHud();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ==================== MAIN UPDATE LOOP ====================
+  private update(dt: number) {
+    if (this.gameOverReason) return;
+
+    if (this.shakeTime > 0) {
+      this.shakeTime = Math.max(0, this.shakeTime - dt);
+    }
+    const pointerDecay = Math.exp(-dt * 5);
+    this.pointerVX *= pointerDecay;
+    this.pointerVY *= pointerDecay;
+    if (this.splashSoundCooldown > 0) {
+      this.splashSoundCooldown = Math.max(0, this.splashSoundCooldown - dt);
+    }
+    if (this.dragSplashCooldown > 0) {
+      this.dragSplashCooldown = Math.max(0, this.dragSplashCooldown - dt);
+    }
+
+    // Long-press on touch = guide a crab (the right-click action on desktop)
+    if (this.isTouchDevice && this.pointerDown && !this.longPressFired && !this.carriedCrabId && !this.paused) {
+      this.longPressTimer += dt;
+      if (this.longPressTimer >= 0.42) {
+        this.longPressFired = true;
+        this.pendingGrab = null;
+        this.guideAt(this.longPressStart.x, this.longPressStart.y);
+      }
+    }
+
+    // Drag-to-mist continuous interaction
+    if (this.pointerDown && this.activeTool === 'MIST' && this.pointerInside) {
+      this.dragMistTimer -= dt;
+      if (this.dragMistTimer <= 0) {
+        this.dragMistTimer = 0.22;
+        if (this.isWithinUnlockedBounds(this.pointerX, this.pointerY)) {
+          this.performMist(this.pointerX, this.pointerY);
+        }
+      }
+    }
+
+    // Circadian & tidal clock
+    this.timeOfDay += dt / DAY_DURATION_SEC;
+    if (this.timeOfDay >= 1) {
+      this.timeOfDay -= 1;
+      const prevSeason = this.getSeason();
+      this.day++;
+      const nextSeason = this.getSeason();
+      const dailyNacar = this.grantNacar(12 + this.crabs.length * 2);
+      this.spawnNote(WORLD_W * 0.5, 92, `Amanecer · Día ${this.day} (+${dailyNacar} nácar)`, '#FDE68A');
+
+      if (nextSeason !== prevSeason) {
+        const sInfo = SEASON_INFO[nextSeason];
+        this.paintBaseTerrain();
+        this.spawnNote(WORLD_W * 0.5, 124, `Nueva estación: ${sInfo.label} · ${sInfo.foodEffectDesc}`, sInfo.accentHex);
+        this.recordLog(
+          'ECOSISTEMA',
+          `Cambio de estación: ${sInfo.label}`,
+          `${sInfo.foodEffectDesc}. ${sInfo.moltEffectDesc}.`
+        );
+      }
+
+      if (this.hiddenSpots.length < 7 + this.mapLevel * 2) {
+        this.spawnHiddenSpot();
+        this.spawnHiddenSpot();
+      }
+    }
+
+    // Weather state machine
+    this.updateWeather(dt);
+
+    // Base tide + exceptional storm surge
+    const baseTide = 0.5 - 0.4 * Math.cos((this.timeOfDay - 0.14) * Math.PI * 2);
+    const tideSurge = this.weather === 'MAREA_EXCEPCIONAL' ? 0.28 : this.weather === 'TORMENTA_VERANO' ? 0.08 : 0;
+    this.tideLevel = clamp(baseTide + tideSurge, 0.08, 0.98);
+
+    // Automatic sprinkler if purchased
+    if (this.hasSprinkler) {
+      this.sprinklerTimer -= dt;
+      if (this.sprinklerTimer <= 0) {
+        this.sprinklerTimer = 11;
+        for (let i = 0; i < this.moisture.length; i++) {
+          this.moisture[i] = clamp(this.moisture[i] + 0.12, 0, 1);
+        }
+        for (const c of this.crabs) {
+          c.hydration = clamp(c.hydration + 10, 0, 100);
+        }
+      }
+    }
+
+    this.updateTerrainGrid(dt);
+    this.updateMangroves(dt);
+    this.updateCalciumRocks(dt);
+    this.updateDecorItems(dt);
+    this.updateMarineLife(dt);
+    this.updatePredator(dt);
+    this.updateCrabs(dt);
+    this.updateBurrows(dt);
+    this.updateEffects(dt);
+    this.updateEconomyTimers(dt);
+    this.updateRewardBottles(dt);
+    this.updateMold(dt);
+    this.updateQuests(dt);
+    this.updateHoveredHint();
+
+    this.gameTime += dt;
+    this.autosaveTimer -= dt;
+    if (this.autosaveTimer <= 0) {
+      this.autosaveTimer = 20;
+      this.saveGame();
+    }
+
+    if (this.hiddenSpots.length < 5 + this.mapLevel && Math.random() < dt * 0.2) {
+      this.spawnHiddenSpot();
+    }
+
+    // Victory / Game Over check
+    const speciesCount = new Set(this.crabs.map((c) => c.species)).size;
+    const ecoHealth = this.computeEcoHealth();
+
+    if (!this.victoryReached && !this.freeMode && this.mapLevel >= 3 && speciesCount >= 5 && this.crabs.length >= 14 && ecoHealth >= 78) {
+      this.victoryReached = true;
+      this.paused = true;
+      this.emitHud();
+      this.onVictory(this.buildSnapshot());
+      return;
+    }
+
+    if (this.crabs.length === 0) {
+      this.gameOverReason = 'Todos los cangrejos del santuario perecieron por falta de humedad, alimento o refugio.';
+      this.paused = true;
+      clearSavedGame();
+      this.emitHud();
+      this.onGameOver(this.buildSnapshot());
+      return;
+    }
+
+    this.hudThrottle += dt;
+    if (this.hudThrottle >= 0.2) {
+      this.hudThrottle = 0;
+      this.emitHud();
+    }
+  }
+
+  private updateWeather(dt: number) {
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.4);
+    }
+
+    this.weatherTimer -= dt;
+    const terrarium = this.isTerrariumMode();
+    if (this.weather === 'TORMENTA_VERANO') {
+      // Animate mist/rain droplets
+      for (const r of this.rainStreaks) {
+        r.x -= (terrarium ? r.speed * 0.04 : r.speed * 0.28) * dt;
+        r.y += (terrarium ? r.speed * 0.35 : r.speed) * dt;
+        if (r.y > WORLD_H) {
+          r.y = -20;
+          r.x = Math.random() * (WORLD_W + 200);
+        }
+      }
+      // Lightning & thunder only in open Beach Mode
+      if (!terrarium && Math.random() < dt * 0.14) {
+        this.lightningFlash = 0.7;
+        soundEngine.playThunder();
+      }
+    }
+
+    if (this.weatherTimer <= 0) {
+      const prev = this.weather;
+      if (prev !== 'DESPEJADO') {
+        this.weather = 'DESPEJADO';
+        this.weatherTimer = randRange(24, 38);
+        if (prev === 'MAREA_EXCEPCIONAL' || prev === 'TORMENTA_VERANO') {
+          this.spawnHiddenSpot(true);
+          this.spawnHiddenSpot(false);
+          const b = this.getCurrentBounds();
+          this.foodItems.push({
+            id: uid('fd'),
+            x: randRange(b.minX + 60, b.maxX - 120),
+            y: randRange(b.minY + 50, b.maxY - 60),
+            kind: 'CALCIUM',
+            amount: 1,
+            age: 0,
+          });
+          this.spawnNote(
+            WORLD_W * 0.5,
+            110,
+            terrarium ? 'Neblina disipada · Conchas frescas junto a la poza' : 'La calma vuelve · Conchas frescas en la orilla',
+            '#FDE68A'
+          );
+        }
+      } else {
+        const season = this.getSeason();
+        const stormChance = season === 'PRIMAVERA' ? 0.48 : season === 'VERANO' ? 0.25 : season === 'OTONO' ? 0.38 : 0.32;
+        const tideChance = season === 'INVIERNO' ? 0.58 : season === 'OTONO' ? 0.48 : season === 'PRIMAVERA' ? 0.34 : 0.25;
+        const roll = Math.random();
+        if (roll < stormChance) {
+          this.weather = 'TORMENTA_VERANO';
+          this.weatherTimer = randRange(18, 25);
+          if (!terrarium) {
+            soundEngine.playThunder();
+            this.lightningFlash = 0.55;
+          } else {
+            soundEngine.playMist();
+          }
+        } else if (roll < stormChance + tideChance) {
+          this.weather = 'MAREA_EXCEPCIONAL';
+          this.weatherTimer = randRange(18, 24);
+        } else {
+          this.weather = 'OLA_CALOR';
+          this.weatherTimer = randRange(18, 24);
+        }
+        const info = terrarium ? TERRARIUM_WEATHER_LABELS[this.weather] : WEATHER_LABELS[this.weather];
+        this.spawnNote(WORLD_W * 0.5, 108, `${info.title}: ${info.effect}`, '#FDE68A');
+        this.recordLog('ECOSISTEMA', terrarium ? `Microclima: ${info.title}` : `Evento climático: ${info.title}`, info.effect);
+      }
+    }
+  }
+
+  private updateTerrainGrid(dt: number) {
+    const seasonInfo = SEASON_INFO[this.getSeason()];
+    const isHighSun = this.timeOfDay > 0.25 && this.timeOfDay < 0.58;
+    let evapRate = (isHighSun ? 0.014 : 0.005) * seasonInfo.evapMult;
+    if (this.weather === 'OLA_CALOR') evapRate *= 2.1;
+    const waterLine = 0.14 + this.tideLevel * 0.32;
+    const terrarium = this.isTerrariumMode();
+    const pool = this.getTerrariumPool();
+
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const idx = r * GRID_COLS + c;
+        const elev = this.elevation[idx];
+        const cx = (c + 0.5) * CELL_W;
+        const cy = (r + 0.5) * CELL_H;
+        const nearTerrariumPool =
+          terrarium && Math.hypot((cx - pool.cx) / (pool.rx + 42), (cy - pool.cy) / (pool.ry + 36)) <= 1;
+
+        if (this.weather === 'TORMENTA_VERANO') {
+          this.moisture[idx] = clamp(this.moisture[idx] + dt * 0.085, 0, 1);
+        } else if (nearTerrariumPool || (!terrarium && elev < waterLine + 0.06)) {
+          this.moisture[idx] = clamp(this.moisture[idx] + dt * 0.18, 0, 1);
+        } else {
+          let shade = 0;
+          for (const m of this.mangroves) {
+            if (dist(cx, cy, m.x, m.y) < 95 * m.maturity) {
+              shade += 0.65;
+            }
+          }
+          const netEvap = evapRate * Math.max(0.25, 1 - shade);
+          this.moisture[idx] = clamp(this.moisture[idx] - dt * netEvap, 0.08, 1);
+        }
+
+        if (this.moisture[idx] > 0.32 && this.oxygen[idx] > 0.32 && elev >= waterLine) {
+          this.biofilm[idx] = clamp(this.biofilm[idx] + dt * 0.008 * this.oxygen[idx] * seasonInfo.biofilmMult, 0, 0.95);
+        }
+
+        this.oxygen[idx] = clamp(this.oxygen[idx] - dt * 0.0022, 0.15, 1);
+
+        if (this.craters[idx] > 0) {
+          this.craters[idx] = Math.max(0, this.craters[idx] - dt * (elev < waterLine + 0.08 ? 0.22 : 0.035));
+        }
+      }
+    }
+  }
+
+  private updateMangroves(dt: number) {
+    const b = this.getCurrentBounds();
+    const season = this.getSeason();
+    const seasonInfo = SEASON_INFO[season];
+    for (const m of this.mangroves) {
+      if (m.shakeTimer && m.shakeTimer > 0) {
+        m.shakeTimer = Math.max(0, m.shakeTimer - dt);
+      }
+      if (m.harvestCooldown && m.harvestCooldown > 0) {
+        m.harvestCooldown = Math.max(0, m.harvestCooldown - dt);
+      }
+      if (m.maturity < 1) {
+        m.maturity = Math.min(1, m.maturity + dt * 0.004);
+      }
+
+      // Subtle drifting seasonal particles from mangrove canopies
+      if (
+        this.particles.length < 85 &&
+        this.isWithinUnlockedBounds(m.x, m.y) &&
+        ((season === 'OTONO' && Math.random() < dt * 0.9) ||
+          (season === 'PRIMAVERA' && Math.random() < dt * 0.5) ||
+          (season === 'INVIERNO' && Math.random() < dt * 0.35))
+      ) {
+        const pColor =
+          season === 'OTONO'
+            ? Math.random() > 0.45
+              ? '#D97706'
+              : '#B45309'
+            : season === 'PRIMAVERA'
+            ? '#DCFCE7'
+            : '#E2E8F0';
+        this.particles.push({
+          x: m.x + randRange(-26, 26),
+          y: m.y - randRange(18, 38),
+          vx: randRange(-14, 18),
+          vy: randRange(14, 28),
+          size: season === 'INVIERNO' ? randRange(1.5, 2.4) : randRange(2.2, 3.6),
+          color: pColor,
+          alpha: season === 'INVIERNO' ? 0.55 : 0.85,
+          life: 0,
+          maxLife: randRange(1.4, 2.4),
+          gravity: 4,
+        });
+      }
+
+      m.leafDropTimer -= dt;
+      if (m.leafDropTimer <= 0) {
+        m.leafDropTimer = randRange(16, 26) / (Math.max(0.5, m.maturity) * seasonInfo.leafDropMult);
+        if (this.foodItems.length < 24) {
+          const lx = clamp(m.x + randRange(-55, 65), b.minX + 18, b.maxX - 80);
+          const ly = clamp(m.y + randRange(-40, 55), b.minY + 18, b.maxY - 30);
+          if (this.isValidLand(lx, ly)) {
+            const dropKind: FoodKind =
+              season === 'PRIMAVERA' && Math.random() < 0.35 ? 'DETRITUS' : 'MANGROVE_LEAF';
+            this.foodItems.push({
+              id: uid('fd'),
+              x: lx,
+              y: ly,
+              kind: dropKind,
+              amount: 1,
+              age: 0,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  private updateCalciumRocks(dt: number) {
+    for (const rk of this.calciumRocks) {
+      if (rk.pulseTimer && rk.pulseTimer > 0) {
+        rk.pulseTimer = Math.max(0, rk.pulseTimer - dt);
+      }
+      if (rk.interactCooldown && rk.interactCooldown > 0) {
+        rk.interactCooldown = Math.max(0, rk.interactCooldown - dt);
+      }
+    }
+    if (this.calciumRocks.length === 0) return;
+    for (const c of this.crabs) {
+      for (const rk of this.calciumRocks) {
+        if (dist(c.x, c.y, rk.x, rk.y) < 110) {
+          c.calcium = clamp(c.calcium + dt * 1.4, 0, 100);
+        }
+      }
+    }
+  }
+
+  private updateDecorItems(dt: number) {
+    for (const d of this.decorItems) {
+      if (d.pulseTimer && d.pulseTimer > 0) {
+        d.pulseTimer = Math.max(0, d.pulseTimer - dt);
+      }
+      if (d.interactCooldown && d.interactCooldown > 0) {
+        d.interactCooldown = Math.max(0, d.interactCooldown - dt);
+      }
+      if (
+        (d.kind === 'CORAL' || d.kind === 'SEAGRASS') &&
+        this.getWaterDepth(d.x, d.y) > 0 &&
+        this.particles.length < 95 &&
+        Math.random() < dt * 0.45
+      ) {
+        this.particles.push({
+          x: d.x + randRange(-10, 10),
+          y: d.y - randRange(2, 10),
+          vx: randRange(-6, 6),
+          vy: randRange(-26, -14),
+          size: randRange(1.6, 2.8),
+          color: '#E0F2FE',
+          alpha: 0.75,
+          life: 0,
+          maxLife: randRange(0.4, 0.7),
+          gravity: -12,
+        });
+      }
+    }
+  }
+
+  private updateMarineLife(dt: number) {
+    // Periodic shoreline tide finds
+    this.tideFindSpawnTimer -= dt;
+    if (this.tideFindSpawnTimer <= 0) {
+      this.tideFindSpawnTimer = randRange(14, 21);
+      this.spawnTideFind();
+    }
+    for (let i = this.tideFinds.length - 1; i >= 0; i--) {
+      this.tideFinds[i].age += dt;
+      if (this.tideFinds[i].age > 85) {
+        this.tideFinds.splice(i, 1);
+      }
+    }
+
+    // Ambient estuary minnows darting through tidal shallows
+    for (const fish of this.marineFish) {
+      fish.phase += dt * 7;
+      // Gently steer toward gentle current or away from cursor/crabs
+      if (Math.random() < dt * 1.2) {
+        fish.vx += randRange(-22, 22);
+        fish.vy += randRange(-18, 18);
+      }
+      if (this.pointerInside && this.getWaterDepth(this.pointerX, this.pointerY) > 0) {
+        const pd = dist(fish.x, fish.y, this.pointerX, this.pointerY);
+        if (pd < 75 && pd > 1) {
+          fish.vx += ((fish.x - this.pointerX) / pd) * 140 * dt;
+          fish.vy += ((fish.y - this.pointerY) / pd) * 140 * dt;
+        }
+      }
+      for (const c of this.crabs) {
+        if (c.waterDepth <= 0) continue;
+        const cd = dist(fish.x, fish.y, c.x, c.y);
+        if (cd < 52 && cd > 1) {
+          fish.vx += ((fish.x - c.x) / cd) * 120 * dt;
+          fish.vy += ((fish.y - c.y) / cd) * 120 * dt;
+        }
+      }
+
+      const spd = Math.hypot(fish.vx, fish.vy);
+      if (spd > 68) {
+        fish.vx = (fish.vx / spd) * 68;
+        fish.vy = (fish.vy / spd) * 68;
+      } else if (spd < 14) {
+        fish.vx += (Math.random() - 0.5) * 20;
+        fish.vy += (Math.random() - 0.5) * 20;
+      }
+
+      const terrarium = this.isTerrariumMode();
+      const pool = this.getTerrariumPool();
+      const nx = terrarium
+        ? clamp(fish.x + fish.vx * dt, pool.cx - pool.rx + 12, pool.cx + pool.rx - 12)
+        : clamp(fish.x + fish.vx * dt, WORLD_W * 0.42, WORLD_W - 22);
+      const ny = terrarium
+        ? clamp(fish.y + fish.vy * dt, pool.cy - pool.ry + 12, pool.cy + pool.ry - 12)
+        : clamp(fish.y + fish.vy * dt, WORLD_H * 0.28, WORLD_H - 22);
+      if (this.getWaterDepth(nx, ny) > 0.1) {
+        fish.x = nx;
+        fish.y = ny;
+      } else if (terrarium) {
+        const dx = pool.cx - fish.x;
+        const dy = pool.cy - fish.y;
+        const dd = Math.max(1, Math.hypot(dx, dy));
+        fish.vx = (dx / dd) * 28;
+        fish.vy = (dy / dd) * 28;
+      } else {
+        // Bounce smoothly back toward deeper tide (bottom-right)
+        fish.vx = Math.abs(fish.vx) * 0.8 + 16;
+        fish.vy = Math.abs(fish.vy) * 0.8 + 12;
+      }
+    }
+  }
+
+  private isCrabExposed(c: Crab): boolean {
+    if (
+      c.behavior === 'BURROWED_REST' ||
+      c.behavior === 'BURROWED_MOLTING' ||
+      c.behavior === 'DIGGING' ||
+      c.behavior === 'CLIMBING_ROOTS' ||
+      c.behavior === 'CARRIED'
+    ) {
+      return false;
+    }
+    return !this.isInMangroveShade(c.x, c.y);
+  }
+
+  private cancelCourtship(c: Crab) {
+    if (c.courtshipPartnerId) {
+      const partner = this.crabs.find((other) => other.id === c.courtshipPartnerId);
+      if (partner) {
+        partner.courtshipPartnerId = null;
+        partner.courtshipProgress = 0;
+        partner.courtshipRole = null;
+        if (partner.behavior === 'COURTING') {
+          partner.behavior = 'FORAGING';
+          partner.behaviorTimer = randRange(2, 4);
+        }
+      }
+    }
+    c.courtshipPartnerId = null;
+    c.courtshipProgress = 0;
+    c.courtshipRole = null;
+    if (c.behavior === 'COURTING') {
+      c.behavior = 'FORAGING';
+      c.behaviorTimer = randRange(2, 4);
+    }
+  }
+
+  private scareExposedCrabs(originX: number, originY: number, radius: number) {
+    for (const c of this.crabs) {
+      if (!this.isCrabExposed(c)) continue;
+      if (dist(c.x, c.y, originX, originY) < radius) {
+        // Bold crabs hold their ground unless they are the target
+        if (c.personality === 'AUDAZ' && this.predator.targetCrabId !== c.id) continue;
+        if (c.behavior !== 'SCUTTLING_HIDE') this.setEmote(c, 'ALERT', 1.4);
+        this.cancelCourtship(c);
+        if (c.sparPartnerId) this.endSpar(c);
+        c.behavior = 'SCUTTLING_HIDE';
+        c.behaviorTimer = 3.8;
+        c.pauseTimer = 0;
+      }
+    }
+  }
+
+  private updatePredator(dt: number) {
+    const p = this.predator;
+    if (this.isTerrariumMode()) {
+      p.active = false;
+      p.targetCrabId = null;
+      return;
+    }
+    const birdLabel = p.species === 'GULL' ? 'Gaviota de estero' : 'Garza blanca';
+
+    if (!p.active) {
+      if (this.weather !== 'TORMENTA_VERANO' && this.tideLevel < 0.65 && this.timeOfDay < 0.72) {
+        p.cooldown -= dt;
+        if (p.cooldown <= 0) {
+          const fromLeft = Math.random() > 0.35;
+          const species: PredatorSpecies =
+            this.mapLevel >= 2 && Math.random() < 0.45 ? 'GULL' : 'HERON';
+          const bounds = this.getCurrentBounds();
+          p.active = true;
+          p.species = species;
+          p.state = 'CRUISING';
+          p.targetCrabId = null;
+          p.diveAltitude = 1;
+          p.stateTimer = 0;
+          p.x = fromLeft ? -140 : WORLD_W + 140;
+          p.y = randRange(Math.max(120, bounds.minY + 40), Math.min(WORLD_H - 150, bounds.maxY - 40));
+          const patrolSpeed = species === 'GULL' ? randRange(185, 225) : randRange(135, 175);
+          p.vx = fromLeft ? patrolSpeed : -patrolSpeed;
+          p.vy = randRange(-24, 24);
+          this.spawnNote(
+            WORLD_W * 0.5,
+            106,
+            `¡${species === 'GULL' ? 'Gaviota' : 'Garza'} sobrevolando! Protege los cangrejos en la sombra`,
+            '#FDE68A'
+          );
+        }
+      }
+      return;
+    }
+
+    p.wingPhase += dt * (p.state === 'DIVING' ? 9.5 : p.state === 'CIRCLING' ? 6.2 : 4.4);
+
+    if (p.state === 'CRUISING') {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.diveAltitude = clamp(p.diveAltitude + dt * 0.8, 0, 1);
+      this.scareExposedCrabs(p.x, p.y, 175);
+
+      // Scan for exposed crabs outside shade and burrows
+      let bestTarget: Crab | null = null;
+      let bestScore = -Infinity;
+      for (const c of this.crabs) {
+        if (!this.isCrabExposed(c)) continue;
+        const d = dist(c.x, c.y, p.x, p.y);
+        if (d > 260) continue;
+        const vulnerability =
+          (c.softShellTimer > 0 ? 90 : 0) +
+          (c.stage === 'JUVENIL' ? 60 : 0) +
+          (c.health < 55 ? 40 : 0) +
+          (c.behavior === 'NAPPING' ? 35 : 0) -
+          c.decorLoad * 28 -
+          d * 0.35;
+        if (vulnerability > bestScore) {
+          bestScore = vulnerability;
+          bestTarget = c;
+        }
+      }
+
+      if (bestTarget) {
+        p.state = 'CIRCLING';
+        p.targetCrabId = bestTarget.id;
+        p.stateTimer = p.species === 'GULL' ? 3.1 : 3.7;
+        soundEngine.playPredatorAlert();
+        this.spawnNote(
+          bestTarget.x,
+          bestTarget.y - 30,
+          `¡${p.species === 'GULL' ? 'Gaviota' : 'Garza'} acecha a ${bestTarget.name}!`,
+          '#FCA5A5'
+        );
+      } else if (p.x < -260 || p.x > WORLD_W + 260) {
+        p.active = false;
+        p.cooldown = randRange(24, 38) / this.getDifficultyMultiplier();
+      }
+      return;
+    }
+
+    if (p.state === 'CIRCLING') {
+      const target = p.targetCrabId ? this.crabs.find((c) => c.id === p.targetCrabId) : null;
+      if (!target || !this.isCrabExposed(target)) {
+        if (target) {
+          target.stats.escapes++;
+          const escapeGain = this.grantNacar(4);
+          this.spawnNote(target.x, target.y - 24, `¡${target.name} se salvó bajo cubierto! +${escapeGain} nácar`, '#86EFAC');
+          this.recordLog(
+            'DEPREDADOR',
+            `Escape de ${target.name}`,
+            `${target.name} alcanzó sombra de mangle o madriguera a tiempo y frustró a la ${birdLabel.toLowerCase()}.`,
+            target.species
+          );
+        }
+        p.state = 'LEAVING';
+        p.targetCrabId = null;
+        p.vx = p.x < WORLD_W * 0.5 ? -230 : 230;
+        p.vy = -40;
+        return;
+      }
+
+      p.stateTimer -= dt;
+      p.diveAltitude = clamp(0.45 + (p.stateTimer / 3.7) * 0.55, 0.45, 1);
+      const orbitRadius = 46 + (p.stateTimer / 3.7) * 34;
+      const orbitAngle = p.wingPhase * 0.55;
+      const desiredX = target.x + Math.cos(orbitAngle) * orbitRadius;
+      const desiredY = target.y + Math.sin(orbitAngle) * orbitRadius * 0.65;
+      p.x += (desiredX - p.x) * Math.min(1, dt * 4.5);
+      p.y += (desiredY - p.y) * Math.min(1, dt * 4.5);
+      this.scareExposedCrabs(target.x, target.y, 195);
+
+      if (p.stateTimer <= 0) {
+        p.state = 'DIVING';
+        p.stateTimer = 0.85;
+      }
+      return;
+    }
+
+    if (p.state === 'DIVING') {
+      const target = p.targetCrabId ? this.crabs.find((c) => c.id === p.targetCrabId) : null;
+      if (!target) {
+        p.state = 'LEAVING';
+        p.targetCrabId = null;
+        p.vx = p.x < WORLD_W * 0.5 ? -240 : 240;
+        p.vy = -45;
+        return;
+      }
+
+      p.stateTimer -= dt;
+      p.diveAltitude = clamp(p.stateTimer / 0.85, 0, 1);
+      p.x += (target.x - p.x) * Math.min(1, dt * 7.5);
+      p.y += (target.y - p.y) * Math.min(1, dt * 7.5);
+
+      if (p.stateTimer <= 0 || dist(p.x, p.y, target.x, target.y) < 16) {
+        if (!this.isCrabExposed(target)) {
+          this.spawnSandBurst(p.x, p.y, 6, '#E6D5B8');
+          this.spawnNote(target.x, target.y - 24, `¡Picotazo fallido! ${target.name} estaba protegido`, '#86EFAC');
+        } else {
+          soundEngine.playPredatorStrike();
+          this.shakeTime = 0.24;
+          this.shakeIntensity = 6;
+          this.spawnSandBurst(target.x, target.y, 12, '#FDE68A');
+
+          const armoredImmune = target.evolutionBranch === 'ARMORED' && target.evolutionTier >= 2;
+          const fatal = !armoredImmune && (target.stage === 'JUVENIL' || target.softShellTimer > 0 || target.health <= 40);
+          if (fatal) {
+            this.cancelCourtship(target);
+            this.recordMemorial(target, `capturado por una ${birdLabel.toLowerCase()}`);
+            if (target.burrowId) {
+              const b = this.burrows.find((br) => br.id === target.burrowId);
+              if (b) {
+                b.crabId = null;
+                b.kind = 'ABANDONED';
+              }
+            }
+            this.crabs = this.crabs.filter((c) => c.id !== target.id);
+            if (this.selectedId === target.id) {
+              this.selectedId = null;
+              this.selectedType = null;
+            }
+            this.spawnNote(
+              target.x,
+              target.y - 24,
+              `¡${birdLabel} capturó a ${target.name} en arena expuesta!`,
+              '#FCA5A5'
+            );
+            this.recordLog(
+              'DEPREDADOR',
+              `Captura: ${target.name}`,
+              `Una ${birdLabel.toLowerCase()} atrapó a ${target.name} fuera de la sombra de los mangles.`,
+              target.species
+            );
+          } else {
+            const rawDmg = target.evolutionBranch === 'ARMORED' && target.evolutionTier >= 1 ? 23 : 38;
+            const dmg = armoredImmune ? 16 : rawDmg;
+            target.health = Math.max(10, target.health - dmg);
+            target.hitFlash = 0.8;
+            target.behavior = 'SCUTTLING_HIDE';
+            target.behaviorTimer = 4.5;
+            this.spawnNote(
+              target.x,
+              target.y - 24,
+              armoredImmune
+                ? `¡Coraza espinosa repelió a la ${birdLabel.toLowerCase()}! (-${dmg} salud)`
+                : `¡Picotazo a ${target.name}! (-${dmg} salud · Busca sombra)`,
+              armoredImmune ? '#FBBF24' : '#FCA5A5'
+            );
+            this.recordLog(
+              'DEPREDADOR',
+              `Ataque a ${target.name}`,
+              `Una ${birdLabel.toLowerCase()} hirió a ${target.name} en campo abierto (-${dmg} salud).`,
+              target.species
+            );
+          }
+        }
+
+        p.state = 'LEAVING';
+        p.targetCrabId = null;
+        p.vx = p.x < WORLD_W * 0.5 ? -260 : 260;
+        p.vy = -50;
+      }
+      return;
+    }
+
+    // LEAVING
+    p.diveAltitude = clamp(p.diveAltitude + dt * 1.1, 0, 1);
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.x < -240 || p.x > WORLD_W + 240 || p.y < -180) {
+      p.active = false;
+      p.targetCrabId = null;
+      p.cooldown = randRange(24, 38) / this.getDifficultyMultiplier();
+    }
+  }
+
+  private recordMemorial(c: Crab, cause: string) {
+    const info = SPECIES_GUIDE[c.species];
+    const days = Math.max(0, this.day - c.bornDay);
+    this.recordLog(
+      'DESPEDIDA',
+      `En memoria de ${c.name}`,
+      `${info.commonName} ${PERSONALITY_INFO[c.personality].label.toLowerCase()} · ${cause}. Vivió ${days} día${days === 1 ? '' : 's'} en el santuario, completó ${c.moltCount} mudas, comió ${c.stats.foodsEaten} veces y alcanzó vínculo «${getBondTier(c.bond).label}».${c.parents ? ` Hijo de ${c.parents}.` : ''}`,
+      c.species
+    );
+    if (this.carriedCrabId === c.id) this.carriedCrabId = null;
+    if (c.sparPartnerId) this.endSpar(c);
+  }
+
+  private updateCrabs(dt: number) {
+    const isHighHeat = (this.timeOfDay > 0.28 && this.timeOfDay < 0.56) || this.weather === 'OLA_CALOR';
+    const isNight = this.timeOfDay >= 0.8 || this.timeOfDay < 0.04;
+    const maxPop = this.getMaxPopulation();
+    const crowded = this.crabs.length > maxPop;
+    const difficulty = this.getDifficultyMultiplier();
+    const diffDrain = 1 + (difficulty - 1) * 0.6;
+
+    for (let i = this.crabs.length - 1; i >= 0; i--) {
+      const c = this.crabs[i];
+      c.ageDays += dt / DAY_DURATION_SEC;
+      if (c.hitFlash > 0) c.hitFlash = Math.max(0, c.hitFlash - dt);
+      if (c.softShellTimer > 0) c.softShellTimer = Math.max(0, c.softShellTimer - dt);
+      if (c.breedCooldown > 0) c.breedCooldown = Math.max(0, c.breedCooldown - dt);
+      if (c.careCooldown > 0) c.careCooldown = Math.max(0, c.careCooldown - dt);
+      if (c.emoteTimer > 0) {
+        c.emoteTimer -= dt;
+        if (c.emoteTimer <= 0) c.emote = null;
+      }
+      c.alertCooldown -= dt;
+      c.stress = clamp(c.stress - dt * 2.2, 0, 100);
+
+      if (c.behavior === 'CARRIED') {
+        // Dangling from the player's hand: spring-follow the pointer and flail legs
+        const b = this.getCurrentBounds();
+        const tx = clamp(this.pointerX, b.minX + 10, b.maxX - 10);
+        const ty = clamp(this.pointerY + 6, b.minY + 10, b.maxY - 10);
+        const prevX = c.x;
+        c.x += (tx - c.x) * Math.min(1, dt * 12);
+        c.y += (ty - c.y) * Math.min(1, dt * 12);
+        c.z = 28 + Math.sin(this.gameTime * 5 + c.patternSeed * 6) * 2.5;
+        c.legPhase += dt * (c.personality === 'JUGUETON' ? 14 : 26);
+        c.wavePhase += dt * 9;
+        c.heading += clamp((c.x - prevX) * 0.02, -0.08, 0.08);
+        c.waterDepth = 0;
+        c.hunger = clamp(c.hunger - dt * 0.4, 0, 100);
+        continue;
+      }
+
+      // Gravity & bounce after being dropped
+      if (c.z > 0 || c.vz !== 0) {
+        c.vz -= 720 * dt;
+        c.z += c.vz * dt;
+        if (c.z <= 0) {
+          c.z = 0;
+          if (c.vz < -150) {
+            c.vz = -c.vz * 0.32;
+            if (this.getWaterDepth(c.x, c.y) <= 0) this.spawnSandBurst(c.x, c.y + 6, 4, '#D9C098');
+          } else {
+            c.vz = 0;
+          }
+        }
+      }
+
+      const cellIdx = this.gridIndexAt(c.x, c.y);
+      const cellMoist = this.moisture[cellIdx];
+
+      const burrowed = c.behavior === 'BURROWED_REST' || c.behavior === 'BURROWED_MOLTING';
+      const resting = burrowed || c.behavior === 'NAPPING';
+      c.waterDepth = burrowed || c.behavior === 'CLIMBING_ROOTS' ? 0 : this.getWaterDepth(c.x, c.y);
+
+      const armoredTier2Drain = c.evolutionBranch === 'ARMORED' && c.evolutionTier >= 2 ? 0.65 : 1;
+      const amphibMoistResist = c.evolutionBranch === 'AMPHIBIOUS' && c.evolutionTier >= 1 ? 0.55 : 1;
+      const persona = PERSONALITY_INFO[c.personality];
+      const hungerDrain = (resting ? 0.42 : 0.82) * armoredTier2Drain * persona.hungerMult * diffDrain;
+      const heatMult = this.weather === 'OLA_CALOR' ? 1.6 : isHighHeat ? 1.32 : 0.72;
+      const landDweller = c.species === 'LAND_RED' || c.species === 'COCONUT';
+      const moistDrain =
+        (burrowed || this.weather === 'TORMENTA_VERANO' || c.waterDepth > 0
+          ? 0.12
+          : heatMult * (1.15 - cellMoist * 0.7) * amphibMoistResist * (landDweller ? 0.85 : 1)) *
+        armoredTier2Drain *
+        diffDrain;
+      c.hunger = clamp(c.hunger - dt * hungerDrain, 0, 100);
+      c.hydration = clamp(c.hydration - dt * moistDrain, 0, 100);
+
+      if (!burrowed && (c.waterDepth > 0 || cellMoist > 0.62 || this.weather === 'TORMENTA_VERANO')) {
+        const rehydrateRate = c.waterDepth > 0 ? 4.8 : 1.6;
+        c.hydration = clamp(c.hydration + dt * rehydrateRate, 0, 100);
+      }
+
+      if (c.evolutionBranch === 'AMPHIBIOUS' && c.evolutionTier >= 2 && c.waterDepth > 0) {
+        c.health = clamp(c.health + dt * 2.2, 0, 100);
+      }
+
+      // Compute nearby natural decor attractiveness & crab happiness
+      let decorScore = 0;
+      const nearbyKinds = new Set<DecorKind>();
+      for (const dItem of this.decorItems) {
+        const d = dist(c.x, c.y, dItem.x, dItem.y);
+        if (d < 135) {
+          decorScore += (1 - d / 135) * 14;
+          nearbyKinds.add(dItem.kind);
+        }
+      }
+      const inShade = this.isInMangroveShade(c.x, c.y);
+      let moldExposure = 0;
+      for (const m of this.moldPatches) {
+        if (dist(c.x, c.y, m.x, m.y) < m.radius + 14) moldExposure++;
+      }
+      const tightShell = c.species === 'HERMIT' && c.shellFit < 0.75;
+      const targetHappy = clamp(
+        48 +
+          Math.min(28, decorScore) +
+          (nearbyKinds.size >= 2 ? 10 : 0) +
+          (inShade ? 9 : 0) +
+          (c.waterDepth > 0 && c.waterDepth < 0.35 ? (c.personality === 'JUGUETON' ? 12 : 6) : 0) +
+          (c.hunger > 60 ? 6 : c.hunger < 25 ? -18 : 0) +
+          (c.hydration > 55 ? 5 : c.hydration < 25 ? -18 : 0) -
+          (c.hitFlash > 0 ? 22 : 0) -
+          (crowded ? 12 : 0) -
+          moldExposure * 14 -
+          c.stress * 0.22 -
+          (tightShell ? 14 : 0) +
+          (c.bond >= 80 ? 8 : c.bond >= 40 ? 3 : 0) +
+          c.decorLoad * 2,
+        10,
+        100
+      );
+      c.happiness = clamp(c.happiness + (targetHappy - c.happiness) * Math.min(1, dt * 0.55), 0, 100);
+
+      if (moldExposure > 0 && !burrowed) {
+        c.health -= dt * 0.9 * moldExposure * difficulty;
+        if (c.alertCooldown <= 0) {
+          c.alertCooldown = 18;
+          this.setEmote(c, 'SAD', 1.8);
+          this.spawnNote(c.x, c.y - 28, `${c.name} respira esporas de hongo · Raspa el moho`, '#D9F99D');
+        }
+      }
+
+      const happinessGrowthMult =
+        (c.happiness >= 75 ? 1.25 : c.happiness < 35 ? 0.78 : 1.0) *
+        (tightShell ? 0.5 : 1) *
+        (c.personality === 'GLOTON' ? 1.12 : 1);
+      const agileGrowthMult = c.evolutionBranch === 'AGILE' && c.evolutionTier >= 1 ? 1.3 : 1.0;
+      const prestigeGrowthMult = this.getGrowthMultiplier();
+      const seasonGrowthMult = SEASON_INFO[this.getSeason()].growthMult;
+      if (!burrowed && c.hunger > 45 && c.hydration > 40) {
+        // Even at REPRODUCTOR stage, crabs continue small molt cycles to unlock/advance evolutionary mutations
+        const canAdvanceStageOrMutate = nextStage(c.stage) !== null || c.evolutionTier < 2;
+        if (canAdvanceStageOrMutate) {
+          c.growthProgress = clamp(
+            c.growthProgress + dt * 0.016 * happinessGrowthMult * agileGrowthMult * prestigeGrowthMult * seasonGrowthMult,
+            0,
+            1.05
+          );
+        }
+      }
+
+      if (c.hunger < 12 || c.hydration < 10) {
+        c.health -= dt * 2.3;
+      } else if (c.hunger > 55 && c.hydration > 50) {
+        c.health = clamp(c.health + dt * 0.85, 0, 100);
+      }
+
+      if (c.health <= 0) {
+        this.cancelCourtship(c);
+        const cause =
+          c.hydration < 10 ? 'sus branquias se secaron' : c.hunger < 12 ? 'no encontró alimento' : 'enfermó gravemente';
+        this.recordMemorial(c, cause);
+        soundEngine.playWarnTap();
+        this.spawnNote(c.x, c.y - 16, `${c.name} no resistió (${cause})`, '#FCA5A5');
+        if (c.burrowId) {
+          const b = this.burrows.find((br) => br.id === c.burrowId);
+          if (b) {
+            b.crabId = null;
+            b.kind = 'ABANDONED';
+          }
+        }
+        this.crabs.splice(i, 1);
+        continue;
+      }
+
+      if (!burrowed) {
+        this.updateCrabQuirks(c, dt, { isNight, isHighHeat, crowded });
+      }
+
+      if (
+        !burrowed &&
+        (c.behavior === 'FORAGING' || c.behavior === 'WAVING') &&
+        c.stage === 'REPRODUCTOR' &&
+        c.breedCooldown <= 0 &&
+        c.hunger > 64 &&
+        c.hydration > 58 &&
+        c.happiness >= 55 &&
+        c.health >= 65 &&
+        this.weather !== 'TORMENTA_VERANO' &&
+        !this.predator.active &&
+        this.crabs.length < maxPop
+      ) {
+        const mate = this.crabs.find(
+          (other) =>
+            other.id !== c.id &&
+            other.species === c.species &&
+            other.sex !== c.sex &&
+            (other.stage === 'ADULTO' || other.stage === 'REPRODUCTOR') &&
+            (other.behavior === 'FORAGING' || other.behavior === 'WAVING') &&
+            other.breedCooldown <= 0 &&
+            other.hunger > 58 &&
+            other.hydration > 54 &&
+            other.happiness >= 55 &&
+            other.health >= 65 &&
+            dist(c.x, c.y, other.x, other.y) < 105
+        );
+        if (mate) {
+          const bounds = this.getCurrentBounds();
+          let originX = clamp((c.x + mate.x) * 0.5, bounds.minX + 52, bounds.maxX - 85);
+          let originY = clamp((c.y + mate.y) * 0.5, bounds.minY + 48, bounds.maxY - 52);
+          if (this.getWaterDepth(originX, originY) > 0.25) {
+            originX = clamp(originX - 42, bounds.minX + 52, bounds.maxX - 85);
+            originY = clamp(originY - 30, bounds.minY + 48, bounds.maxY - 52);
+          }
+
+          c.behavior = 'COURTING';
+          c.courtshipPartnerId = mate.id;
+          c.courtshipProgress = 0;
+          c.courtshipOriginX = originX;
+          c.courtshipOriginY = originY;
+          c.courtshipRole = 'LEAD';
+          c.behaviorTimer = 8;
+
+          mate.behavior = 'COURTING';
+          mate.courtshipPartnerId = c.id;
+          mate.courtshipProgress = 0;
+          mate.courtshipOriginX = originX;
+          mate.courtshipOriginY = originY;
+          mate.courtshipRole = 'PARTNER';
+          mate.behaviorTimer = 8;
+
+          const isGrandDance = c.happiness >= 76 && mate.happiness >= 76 && c.health >= 80 && mate.health >= 80;
+          soundEngine.playCourtshipChime();
+          this.spawnNote(
+            originX,
+            originY - 30,
+            isGrandDance
+              ? `Danza nupcial compleja: ${c.name} y ${mate.name}`
+              : `Danza de cortejo: ${c.name} y ${mate.name}`,
+            isGrandDance ? '#FDA4AF' : '#FDE68A'
+          );
+        }
+      }
+
+      this.stepCrabBehavior(c, dt, isHighHeat, cellIdx, maxPop);
+    }
+
+    this.resolveCrabCollisions();
+    for (let i = this.footprints.length - 1; i >= 0; i--) {
+      const f = this.footprints[i];
+      f.life += dt;
+      if (f.life >= f.maxLife) this.footprints.splice(i, 1);
+    }
+  }
+
+  private updateCrabQuirks(c: Crab, dt: number, env: { isNight: boolean; isHighHeat: boolean; crowded: boolean }) {
+    // Distress alerts so the player notices individual crabs in need
+    if (c.alertCooldown <= 0) {
+      if (c.hydration < 22) {
+        c.alertCooldown = 22;
+        this.setEmote(c, 'THIRST', 2.2);
+        this.spawnNote(c.x, c.y - 30, `${c.name} tiene las branquias secas · Rocía o llévalo al agua`, '#93C5FD');
+      } else if (c.hunger < 22) {
+        c.alertCooldown = 22;
+        this.setEmote(c, 'HUNGRY', 2.2);
+        this.spawnNote(c.x, c.y - 30, `${c.name} tiene hambre · Prefiere ${FOOD_LABELS[c.favoriteFood].label.toLowerCase()}`, '#BEF264');
+      } else if (c.species === 'HERMIT' && c.shellFit < 0.75 && Math.random() < 0.5) {
+        c.alertCooldown = 30;
+        this.setEmote(c, 'SAD', 2);
+        this.spawnNote(c.x, c.y - 30, `${c.name} necesita una caracola más grande`, '#FDBA74');
+      } else {
+        c.alertCooldown = randRange(6, 10);
+      }
+    }
+
+    if (c.behavior !== 'FORAGING') return;
+
+    // Territorial sparring between males of the same species
+    if (
+      c.sex === 'M' &&
+      (c.stage === 'ADULTO' || c.stage === 'REPRODUCTOR') &&
+      !c.sparPartnerId &&
+      c.softShellTimer <= 0
+    ) {
+      const urge =
+        0.015 +
+        (env.crowded ? 0.09 : 0) +
+        (c.personality === 'AUDAZ' ? 0.05 : 0) +
+        (c.happiness < 40 ? 0.05 : 0) +
+        (c.species === 'FIDDLER' ? 0.03 : 0);
+      if (Math.random() < dt * urge) {
+        const rival = this.crabs.find(
+          (o) =>
+            o.id !== c.id &&
+            o.species === c.species &&
+            o.sex === 'M' &&
+            o.behavior === 'FORAGING' &&
+            !o.sparPartnerId &&
+            o.z === 0 &&
+            dist(c.x, c.y, o.x, o.y) < 48
+        );
+        if (rival) {
+          for (const [a, b] of [
+            [c, rival],
+            [rival, c],
+          ] as const) {
+            a.behavior = 'SPARRING';
+            a.sparPartnerId = b.id;
+            a.behaviorTimer = randRange(3, 4.5);
+            this.setEmote(a, 'ANGRY', 2);
+          }
+          soundEngine.playPredatorAlert();
+          this.spawnNote(
+            (c.x + rival.x) / 2,
+            (c.y + rival.y) / 2 - 30,
+            `¡${c.name} y ${rival.name} pelean por territorio! Clic para separarlos`,
+            '#FCA5A5'
+          );
+          return;
+        }
+      }
+    }
+
+    // Lazy crabs (and most species at night) take surface naps
+    const napUrge =
+      (c.personality === 'PEREZOSO' ? 0.035 : 0.004) + (env.isNight && c.species !== 'GHOST' ? 0.03 : 0);
+    if (c.hunger > 45 && c.hydration > 40 && c.waterDepth <= 0 && Math.random() < dt * napUrge) {
+      c.behavior = 'NAPPING';
+      c.behaviorTimer = randRange(7, 14);
+      this.setEmote(c, 'ZZZ', 2.5);
+      return;
+    }
+
+    // Curious crabs sniff out buried treasure on their own
+    if (c.personality === 'CURIOSO' && Math.random() < dt * 0.12) {
+      const idx = this.hiddenSpots.findIndex((h) => !h.revealed && dist(c.x, c.y, h.x, h.y) < 60);
+      if (idx >= 0) {
+        const spot = this.hiddenSpots[idx];
+        this.hiddenSpots.splice(idx, 1);
+        const gain = this.grantNacar(8);
+        this.setEmote(c, 'STAR', 2);
+        this.spawnSandBurst(spot.x, spot.y, 10, '#FDE68A');
+        this.spawnNote(spot.x, spot.y - 26, `¡${c.name} desenterró algo brillante! +${gain} nácar`, '#FDE68A');
+        this.progressQuest('TREASURE', 1);
+        c.behavior = 'EMERGING';
+        c.behaviorTimer = 1;
+        return;
+      }
+    }
+
+    // Decorator crabs stitch fragments of nearby coral & seagrass onto their carapace
+    if (c.species === 'DECORATOR' && c.decorLoad < 5 && Math.random() < dt * 0.12) {
+      const near = this.decorItems.find((d) => d.kind !== 'DECOR_ROCK' && dist(c.x, c.y, d.x, d.y) < 46);
+      if (near) {
+        c.decorLoad++;
+        this.setEmote(c, 'STAR', 1.4);
+        if (c.decorLoad === 1 || c.decorLoad === 5) {
+          this.spawnNote(c.x, c.y - 28, `${c.name} se viste con ${DECOR_LABELS[near.kind].label.toLowerCase()} (${c.decorLoad}/5)`, '#5EEAD4');
+        }
+      }
+    }
+
+    // Coconut crabs are strong enough to shake fruit & leaves loose from mangroves
+    if (c.species === 'COCONUT' && c.hunger < 80 && Math.random() < dt * 0.06) {
+      const m = this.mangroves.find((mg) => dist(c.x, c.y, mg.x, mg.y) < 40 && (mg.harvestCooldown ?? 0) <= 0);
+      if (m) {
+        m.shakeTimer = 0.8;
+        m.harvestCooldown = 20;
+        this.triggerShake(0.12, 1.6);
+        const b = this.getCurrentBounds();
+        this.foodItems.push({
+          id: uid('fd'),
+          x: clamp(m.x + randRange(-30, 30), b.minX + 16, b.maxX - 16),
+          y: clamp(m.y + randRange(10, 34), b.minY + 16, b.maxY - 16),
+          kind: 'MANGROVE_LEAF',
+          amount: 1,
+          age: 0,
+        });
+        this.spawnNote(m.x, m.y - 44, `¡${c.name} sacude el mangle con su fuerza!`, '#C4B5FD');
+      }
+    }
+  }
+
+  private computeCursorReaction(c: Crab): { x: number; y: number } | null {
+    if (!this.pointerInside || this.carriedCrabId || c.behavior !== 'FORAGING') return null;
+    const d = dist(c.x, c.y, this.pointerX, this.pointerY);
+    const speed = Math.hypot(this.pointerVX, this.pointerVY);
+    const b = this.getCurrentBounds();
+    const persona = PERSONALITY_INFO[c.personality];
+
+    // Shy crabs bolt from sudden movements until they trust you
+    const fleeR = c.bond < 40 ? persona.fleeRadius || (c.bond < 15 ? 38 : 0) : 0;
+    if (fleeR > 0 && d < fleeR && speed > (c.personality === 'TIMIDO' ? 320 : 900)) {
+      c.stress = clamp(c.stress + 35, 0, 100);
+      c.pauseTimer = 0;
+      if (c.emote !== 'ALERT') this.setEmote(c, 'ALERT', 1.1);
+      const ang = Math.atan2(c.y - this.pointerY, c.x - this.pointerX) + randRange(-0.4, 0.4);
+      return {
+        x: clamp(c.x + Math.cos(ang) * 110, b.minX + 20, b.maxX - 20),
+        y: clamp(c.y + Math.sin(ang) * 110, b.minY + 20, b.maxY - 20),
+      };
+    }
+
+    if (this.activeTool !== 'OBSERVE' || c.hunger < 40 || c.hydration < 35) return null;
+
+    // Bonded friends follow you around
+    if (c.bond >= 60 && d < 190 && d > 36) {
+      if (c.emoteTimer <= 0 && Math.random() < 0.004) this.setEmote(c, 'HEART', 1.2);
+      const ang = Math.atan2(c.y - this.pointerY, c.x - this.pointerX);
+      c.pauseTimer = 0;
+      return { x: this.pointerX + Math.cos(ang) * 30, y: this.pointerY + Math.sin(ang) * 30 };
+    }
+
+    // Curious crabs creep closer to a still cursor
+    if (c.personality === 'CURIOSO' && d < 210 && d > 55 && speed < 90) {
+      const ang = Math.atan2(c.y - this.pointerY, c.x - this.pointerX);
+      return { x: this.pointerX + Math.cos(ang) * 48, y: this.pointerY + Math.sin(ang) * 48 };
+    }
+    return null;
+  }
+
+  private resolveCrabCollisions() {
+    const active = this.crabs.filter((c) => !this.isBurrowedBehavior(c) && c.behavior !== 'CARRIED' && c.behavior !== 'CLIMBING_ROOTS');
+    const radiusOf = (c: Crab) =>
+      9.5 * stageScale(c.stage) * c.sizeVar * (c.species === 'COCONUT' ? 1.45 : c.species === 'BLUE_ESTUARY' ? 1.2 : 1);
+    for (let i = 0; i < active.length; i++) {
+      const a = active[i];
+      const ra = radiusOf(a);
+      for (let j = i + 1; j < active.length; j++) {
+        const b = active[j];
+        if (a.courtshipPartnerId === b.id) continue;
+        const rb = radiusOf(b);
+        const minD = ra + rb;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minD * minD || d2 < 0.0001) continue;
+        const d = Math.sqrt(d2);
+        const overlap = (minD - d) * 0.5;
+        const nx = dx / d;
+        const ny = dy / d;
+        const ma = ra * ra;
+        const mb = rb * rb;
+        const wa = mb / (ma + mb);
+        const wb = ma / (ma + mb);
+        a.x -= nx * overlap * wa * 2;
+        a.y -= ny * overlap * wa * 2;
+        b.x += nx * overlap * wb * 2;
+        b.y += ny * overlap * wb * 2;
+        // Bumping transfers a little momentum; big crabs shove small ones aside
+        const rel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+        if (rel > 0) {
+          a.vx -= rel * nx * wa;
+          a.vy -= rel * ny * wa;
+          b.vx += rel * nx * wb;
+          b.vy += rel * ny * wb;
+        }
+      }
+
+      // Solid obstacles: rocks and mangrove trunks
+      const obstacles: { x: number; y: number; r: number }[] = [];
+      for (const d of this.decorItems) if (d.kind === 'DECOR_ROCK') obstacles.push({ x: d.x - 2, y: d.y + 1, r: 15 });
+      for (const rk of this.calciumRocks) obstacles.push({ x: rk.x, y: rk.y, r: rk.radius * 0.85 });
+      if (a.species !== 'MANGROVE_TREE') {
+        for (const m of this.mangroves) obstacles.push({ x: m.x, y: m.y, r: 9 * m.maturity });
+      }
+      for (const o of obstacles) {
+        const dx = a.x - o.x;
+        const dy = a.y - o.y;
+        const minD = o.r + ra * 0.8;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < minD * minD && d2 > 0.0001) {
+          const d = Math.sqrt(d2);
+          a.x = o.x + (dx / d) * minD;
+          a.y = o.y + (dy / d) * minD;
+          // Slide along the obstacle by removing the inward velocity component
+          const inward = a.vx * (dx / d) + a.vy * (dy / d);
+          if (inward < 0) {
+            a.vx -= inward * (dx / d);
+            a.vy -= inward * (dy / d);
+          }
+        }
+      }
+    }
+  }
+
+  private stepCrabBehavior(c: Crab, dt: number, isHighHeat: boolean, cellIdx: number, maxPop: number) {
+    c.behaviorTimer -= dt;
+    const submerged = this.isSubmerged(c.x, c.y);
+    const bounds = this.getCurrentBounds();
+
+    if (c.behavior === 'CARRIED') return;
+
+    // Airborne after a drop: ballistic slide, no steering
+    if (c.z > 0) {
+      c.x = clamp(c.x + c.vx * dt, bounds.minX + 12, bounds.maxX - 12);
+      c.y = clamp(c.y + c.vy * dt, bounds.minY + 12, bounds.maxY - 12);
+      c.legPhase += dt * 24;
+      return;
+    }
+
+    if (c.behavior === 'NAPPING') {
+      c.vx *= 0.8;
+      c.vy *= 0.8;
+      if (c.emoteTimer <= 0 && Math.random() < dt * 0.6) this.setEmote(c, 'ZZZ', 2.2);
+      const threatened = this.predator.active && this.predator.state !== 'CRUISING';
+      if (c.behaviorTimer <= 0 || threatened || submerged || c.hunger < 35 || c.hydration < 30) {
+        c.behavior = threatened ? 'SCUTTLING_HIDE' : 'FORAGING';
+        c.behaviorTimer = randRange(2, 4);
+        if (threatened) this.setEmote(c, 'ALERT', 1.2);
+      }
+      return;
+    }
+
+    if (c.behavior === 'SPARRING') {
+      const rival = c.sparPartnerId ? this.crabs.find((o) => o.id === c.sparPartnerId) : null;
+      if (!rival || rival.behavior !== 'SPARRING' || this.predator.active) {
+        this.endSpar(c);
+        return;
+      }
+      const ang = Math.atan2(rival.y - c.y, rival.x - c.x);
+      const targetHeading = ang + Math.PI * 0.5;
+      c.heading += angleDelta(targetHeading, c.heading) * Math.min(1, dt * 8);
+      c.wavePhase += dt * 16;
+      c.legPhase += dt * 10;
+      // Shove back and forth: claws lock, push, release
+      const shove = Math.sin(this.gameTime * 9 + (c.id < rival.id ? 0 : Math.PI)) * 22;
+      const d = dist(c.x, c.y, rival.x, rival.y);
+      const keep = (d - 22) * 2.5;
+      c.vx = Math.cos(ang) * (shove + keep);
+      c.vy = Math.sin(ang) * (shove + keep);
+      c.x = clamp(c.x + c.vx * dt, bounds.minX + 12, bounds.maxX - 12);
+      c.y = clamp(c.y + c.vy * dt, bounds.minY + 12, bounds.maxY - 12);
+      c.health = clamp(c.health - dt * (c.softShellTimer > 0 ? 3 : 1.4), 0, 100);
+      c.stress = clamp(c.stress + dt * 8, 0, 100);
+      if (Math.random() < dt * 3) this.spawnSandBurst((c.x + rival.x) / 2, (c.y + rival.y) / 2, 2, '#D9C098');
+      if (c.behaviorTimer <= 0 && c.id < rival.id) {
+        const powerC = c.health * stageScale(c.stage) * c.sizeVar * (c.personality === 'AUDAZ' ? 1.15 : 1) * randRange(0.8, 1.2);
+        const powerR =
+          rival.health * stageScale(rival.stage) * rival.sizeVar * (rival.personality === 'AUDAZ' ? 1.15 : 1) * randRange(0.8, 1.2);
+        const winner = powerC >= powerR ? c : rival;
+        const loser = winner === c ? rival : c;
+        this.endSpar(c);
+        winner.happiness = clamp(winner.happiness + 6, 0, 100);
+        this.setEmote(winner, 'NOTE', 1.8);
+        loser.behavior = 'SCUTTLING_HIDE';
+        loser.behaviorTimer = 2.5;
+        loser.happiness = clamp(loser.happiness - 10, 0, 100);
+        this.setEmote(loser, 'SAD', 2);
+        this.spawnNote(winner.x, winner.y - 28, `${winner.name} defendió su territorio frente a ${loser.name}`, '#FDBA74');
+      }
+      return;
+    }
+
+    if (c.behavior === 'BURROWED_MOLTING') {
+      const burrow = this.burrows.find((b) => b.id === c.burrowId);
+      if (!burrow) {
+        c.behavior = 'FORAGING';
+        return;
+      }
+      c.x = burrow.x;
+      c.y = burrow.y;
+      const seasonMoltMult = SEASON_INFO[this.getSeason()].moltRateMult;
+      const moltRateMult =
+        (c.evolutionBranch === 'AGILE' && c.evolutionTier >= 2 ? 1.45 : 1) * this.getGrowthMultiplier() * seasonMoltMult;
+      c.moltProgress += dt * 0.058 * moltRateMult;
+      if (c.moltProgress >= 1.0) {
+        this.completeMoltForCrab(c, burrow);
+      }
+      return;
+    }
+
+    if (c.behavior === 'BURROWED_REST') {
+      const burrow = this.burrows.find((b) => b.id === c.burrowId);
+      if (!burrow) {
+        c.behavior = 'FORAGING';
+        return;
+      }
+      c.x = burrow.x;
+      c.y = burrow.y;
+
+      const trapChance = this.weather === 'OLA_CALOR' ? 0.14 : 0.08;
+      if (burrow.moisture < 0.19 && burrow.kind === 'REST' && Math.random() < dt * trapChance) {
+        burrow.kind = 'TRAPPED';
+        this.spawnNote(burrow.x, burrow.y - 22, '¡Arena reseca selló una madriguera!', '#FCA5A5');
+      }
+
+      if (
+        burrow.kind !== 'TRAPPED' &&
+        !this.predator.active &&
+        this.weather !== 'TORMENTA_VERANO' &&
+        !this.isSubmerged(burrow.x, burrow.y) &&
+        c.behaviorTimer <= 0 &&
+        (!isHighHeat || c.hunger < 48)
+      ) {
+        burrow.sealProgress = 0;
+        burrow.crabId = null;
+        c.burrowId = null;
+        c.behavior = 'EMERGING';
+        c.behaviorTimer = 1.1;
+      }
+      return;
+    }
+
+    if (c.behavior === 'CLIMBING_ROOTS') {
+      c.vx = 0;
+      c.vy = 0;
+      if (this.weather === 'DESPEJADO' && this.tideLevel < 0.58 && c.behaviorTimer <= 0) {
+        c.behavior = 'FORAGING';
+        c.behaviorTimer = 4;
+      }
+      return;
+    }
+
+    if (c.behavior === 'EMERGING') {
+      if (c.behaviorTimer <= 0) {
+        c.behavior = 'FORAGING';
+        c.behaviorTimer = randRange(3, 6);
+      }
+      return;
+    }
+
+    if (c.behavior === 'DIGGING') {
+      c.legPhase += dt * 18;
+      if (Math.random() < dt * 7) {
+        this.spawnSandBurst(c.x, c.y + 4, 2, BURROW_STYLE[c.species].burstColor);
+      }
+      if (c.behaviorTimer <= 0) {
+        const canMoltNow = nextStage(c.stage) !== null || c.evolutionTier < 2;
+        const wantMolt = c.growthProgress >= 1 && canMoltNow && c.calcium >= 45;
+        const burrow: Burrow = {
+          id: uid('brw'),
+          x: c.x,
+          y: c.y,
+          radius: 15 * stageScale(c.stage),
+          kind: wantMolt ? 'MOLT' : 'REST',
+          species: c.species,
+          crabId: c.id,
+          pellets: Math.floor(randRange(4, 9)),
+          chimneyHeight:
+            c.species === 'LAND_RED'
+              ? randRange(9, 14)
+              : c.species === 'BLUE_ESTUARY'
+              ? randRange(10, 16)
+              : 0,
+          hasExuvia: false,
+          moisture: this.moisture[cellIdx],
+          sealProgress: 1,
+          disturbedCount: 0,
+          age: 0,
+        };
+        this.burrows.push(burrow);
+        this.oxygen[cellIdx] = clamp(this.oxygen[cellIdx] + 0.18, 0, 1);
+        c.burrowId = burrow.id;
+        c.behavior = wantMolt ? 'BURROWED_MOLTING' : 'BURROWED_REST';
+        c.behaviorTimer = randRange(10, 18);
+        c.moltProgress = 0;
+      }
+      return;
+    }
+
+    if (c.behavior === 'WAVING') {
+      c.wavePhase += dt * 7.5;
+      c.vx = 0;
+      c.vy = 0;
+      if (c.behaviorTimer <= 0) {
+        c.behavior = 'FORAGING';
+        c.behaviorTimer = randRange(3, 6);
+      }
+      return;
+    }
+
+    if (c.behavior === 'COURTING') {
+      const partner = c.courtshipPartnerId
+        ? this.crabs.find((other) => other.id === c.courtshipPartnerId)
+        : null;
+      if (
+        !partner ||
+        partner.behavior !== 'COURTING' ||
+        this.weather === 'TORMENTA_VERANO' ||
+        this.predator.active ||
+        this.getWaterDepth(c.x, c.y) > 0.36
+      ) {
+        this.cancelCourtship(c);
+        return;
+      }
+
+      const avgHappy = (c.happiness + partner.happiness) * 0.5;
+      const avgHealth = (c.health + partner.health) * 0.5;
+      const isComplex = avgHappy >= 76 && avgHealth >= 80;
+      const danceDuration = isComplex ? 6.2 : 4.5;
+
+      c.courtshipProgress = clamp(c.courtshipProgress + dt / danceDuration, 0, 1);
+      c.wavePhase += dt * (isComplex ? 11.5 : 8.5);
+      c.legPhase += dt * (isComplex ? 16 : 12);
+
+      const p = c.courtshipProgress;
+      const sign = c.courtshipRole === 'LEAD' ? -1 : 1;
+      let goalX = c.courtshipOriginX;
+      let goalY = c.courtshipOriginY;
+
+      if (p < 0.3) {
+        // Act 1: Synchronized lateral sidestep approach
+        const actT = p / 0.3;
+        const sway = Math.sin(actT * Math.PI * 3) * 14 * sign;
+        const sep = 34 - actT * 6;
+        goalX = c.courtshipOriginX + sign * sep;
+        goalY = c.courtshipOriginY + sway;
+      } else if (p < 0.72) {
+        // Act 2: Orbital spiral & synchronized claw semaphore duel
+        const actT = (p - 0.3) / 0.42;
+        const revolutions = isComplex ? 2.5 : 1.5;
+        const angle = actT * Math.PI * revolutions + (sign > 0 ? Math.PI : 0);
+        const orbitR = 28 - actT * 8 + Math.sin(actT * Math.PI * 4) * 3;
+        goalX = c.courtshipOriginX + Math.cos(angle) * orbitR;
+        goalY = c.courtshipOriginY + Math.sin(angle) * orbitR * 0.65;
+
+        if (c.courtshipRole === 'LEAD' && this.particles.length < 90 && Math.random() < dt * (isComplex ? 5 : 2.6)) {
+          this.particles.push({
+            x: c.courtshipOriginX + randRange(-18, 18),
+            y: c.courtshipOriginY - randRange(8, 18),
+            vx: randRange(-12, 12),
+            vy: randRange(-26, -14),
+            size: isComplex ? randRange(2.2, 3.6) : 2.2,
+            color: Math.random() > 0.45 ? '#FDA4AF' : '#FDE68A',
+            alpha: 0.9,
+            life: 0,
+            maxLife: randRange(0.7, 1.15),
+            gravity: -6,
+          });
+        }
+      } else {
+        // Act 3: Face-to-face rhythmic nuptial bowing
+        const actT = clamp((p - 0.72) / 0.28, 0, 1);
+        const sep = 20 - Math.sin(actT * Math.PI * 3) * 4;
+        goalX = c.courtshipOriginX + sign * sep;
+        goalY = c.courtshipOriginY;
+      }
+
+      goalX = clamp(goalX, bounds.minX + 18, bounds.maxX - 18);
+      goalY = clamp(goalY, bounds.minY + 18, bounds.maxY - 18);
+      const stepBlend = Math.min(1, dt * 6.5);
+      c.vx = (goalX - c.x) * 4.5;
+      c.vy = (goalY - c.y) * 4.5;
+      c.x += (goalX - c.x) * stepBlend;
+      c.y += (goalY - c.y) * stepBlend;
+      c.facing = Math.atan2(partner.y - c.y, partner.x - c.x) + Math.PI * 0.5;
+      c.heading += angleDelta(c.facing, c.heading) * Math.min(1, dt * 6);
+
+      if (c.courtshipRole === 'LEAD' && c.courtshipProgress >= 1 && partner.courtshipProgress >= 0.96) {
+        const successProb = isComplex ? 1.0 : clamp((avgHappy * 0.55 + avgHealth * 0.45) / 100, 0.58, 0.98);
+        const agileBreedCd =
+          (c.evolutionBranch === 'AGILE' && c.evolutionTier >= 2) ||
+          (partner.evolutionBranch === 'AGILE' && partner.evolutionTier >= 2)
+            ? 30
+            : 46;
+
+        const succeeded = Math.random() <= successProb && this.crabs.length < maxPop;
+        const ox = c.courtshipOriginX;
+        const oy = c.courtshipOriginY;
+
+        this.cancelCourtship(c);
+
+        if (succeeded) {
+          c.breedCooldown = agileBreedCd;
+          partner.breedCooldown = agileBreedCd;
+          const baby = this.createCrab(
+            c.species,
+            Math.random() > 0.5 ? 'M' : 'F',
+            'JUVENIL',
+            clamp(ox + randRange(-18, 18), bounds.minX + 25, bounds.maxX - 95),
+            clamp(oy + randRange(-16, 16), bounds.minY + 25, bounds.maxY - 35),
+            `${c.name} y ${partner.name}`
+          );
+          baby.happiness = isComplex ? 88 : 74;
+          baby.health = isComplex ? 100 : 94;
+          // Offspring sometimes inherit a parent's temperament
+          if (Math.random() < 0.55) baby.personality = Math.random() < 0.5 ? c.personality : partner.personality;
+          baby.tint = clamp((c.tint + partner.tint) * 0.5 + randRange(-0.3, 0.3), -1, 1);
+          baby.z = 0;
+          this.setEmote(baby, 'HEART', 2.5);
+          this.setEmote(c, 'HEART', 2.5);
+          this.setEmote(partner, 'HEART', 2.5);
+          this.crabs.push(baby);
+          this.progressQuest('BREED', 1);
+
+          const breedGain = this.grantNacar(isComplex ? 24 : 16);
+          soundEngine.playDiscovery();
+          this.spawnSandBurst(ox, oy, isComplex ? 14 : 9, '#FDA4AF');
+          this.spawnNote(
+            baby.x,
+            baby.y - 26,
+            isComplex
+              ? `¡Danza perfecta! Nació ${baby.name} (+${breedGain} nácar)`
+              : `¡Nueva cría: ${baby.name}! +${breedGain} nácar`,
+            '#86EFAC'
+          );
+          this.recordLog(
+            'APAREAMIENTO',
+            isComplex ? `Danza nupcial compleja: ${c.name} y ${partner.name}` : `Cortejo exitoso: ${c.name} y ${partner.name}`,
+            `Tras su danza de cortejo (${Math.round(avgHappy)}% felicidad · ${Math.round(avgHealth)}% salud) nació ${baby.name} (+${breedGain} nácar).`,
+            c.species
+          );
+        } else {
+          c.breedCooldown = 18;
+          partner.breedCooldown = 18;
+          this.spawnNote(
+            ox,
+            oy - 24,
+            `Cortejo interrumpido · Mejora felicidad o salud (${Math.round(avgHappy)}%)`,
+            '#FDE68A'
+          );
+        }
+      }
+      return;
+    }
+
+    // Mangrove tree crabs climb roots during storms or high tide!
+    if (
+      c.species === 'MANGROVE_TREE' &&
+      (this.weather === 'TORMENTA_VERANO' || this.weather === 'MAREA_EXCEPCIONAL' || submerged) &&
+      this.mangroves.length > 0
+    ) {
+      let nearestM = this.mangroves[0];
+      let bestD = dist(c.x, c.y, nearestM.x, nearestM.y);
+      for (const m of this.mangroves) {
+        const d = dist(c.x, c.y, m.x, m.y);
+        if (d < bestD) {
+          bestD = d;
+          nearestM = m;
+        }
+      }
+      c.targetX = nearestM.x;
+      c.targetY = nearestM.y - 12;
+      if (bestD < 26) {
+        c.behavior = 'CLIMBING_ROOTS';
+        c.behaviorTimer = 7;
+        return;
+      }
+    }
+
+    const baseSafeDepth =
+      c.species === 'BLUE_ESTUARY'
+        ? 0.48
+        : c.species === 'FIDDLER' || c.species === 'HERMIT'
+        ? 0.34
+        : c.species === 'MANGROVE_TREE'
+        ? 0.24
+        : 0.2;
+    const maxSafeDepth = baseSafeDepth + (c.evolutionBranch === 'AMPHIBIOUS' && c.evolutionTier >= 1 ? 0.18 : 0);
+    const tooDeep = c.waterDepth > maxSafeDepth;
+
+    const readyToMolt = c.growthProgress >= 1.0 && (nextStage(c.stage) !== null || c.evolutionTier < 2) && c.calcium >= 45;
+    const stormShelter = this.weather === 'TORMENTA_VERANO' && c.species !== 'MANGROVE_TREE' && Math.random() < dt * 0.45;
+    const inShade = this.isInMangroveShade(c.x, c.y);
+
+    // If crab was fleeing a predator and has now reached mangrove shade, calm down inside cover
+    if (c.behavior === 'SCUTTLING_HIDE' && inShade && !readyToMolt && !tooDeep) {
+      c.behavior = 'FORAGING';
+      c.behaviorTimer = randRange(2.5, 4.5);
+    }
+
+    const needsShelter =
+      tooDeep ||
+      stormShelter ||
+      (c.behavior === 'SCUTTLING_HIDE' && !inShade) ||
+      (isHighHeat && !inShade && c.hydration < 46 && c.waterDepth <= 0) ||
+      (this.tideLevel > 0.76 && submerged && Math.random() < dt * 0.35);
+
+    if (readyToMolt || needsShelter) {
+      const openBurrow = this.burrows.find(
+        (b) => !b.crabId && b.kind !== 'TRAPPED' && dist(c.x, c.y, b.x, b.y) < 130 && !this.isSubmerged(b.x, b.y)
+      );
+      const nearestShade = !readyToMolt && !tooDeep && !stormShelter ? this.findNearestMangroveShade(c.x, c.y) : null;
+      const preferShade =
+        nearestShade !== null &&
+        (!openBurrow || nearestShade.dist < dist(c.x, c.y, openBurrow.x, openBurrow.y) * 1.15);
+
+      if (preferShade && nearestShade) {
+        c.targetX = nearestShade.x;
+        c.targetY = nearestShade.y;
+      } else if (openBurrow) {
+        c.targetX = openBurrow.x;
+        c.targetY = openBurrow.y;
+        if (dist(c.x, c.y, openBurrow.x, openBurrow.y) < 12) {
+          openBurrow.crabId = c.id;
+          openBurrow.species = c.species;
+          openBurrow.kind = readyToMolt ? 'MOLT' : 'REST';
+          openBurrow.sealProgress = 1;
+          c.burrowId = openBurrow.id;
+          c.behavior = readyToMolt ? 'BURROWED_MOLTING' : 'BURROWED_REST';
+          c.behaviorTimer = randRange(10, 17);
+          c.moltProgress = 0;
+          return;
+        }
+      } else if (!submerged && this.burrows.length < 22) {
+        c.behavior = 'DIGGING';
+        c.behaviorTimer = 1.4;
+        return;
+      } else {
+        c.targetX = clamp(c.x - 135, bounds.minX + 30, bounds.maxX - 90);
+        c.targetY = clamp(c.y - 85, bounds.minY + 30, bounds.maxY - 40);
+      }
+    } else {
+      let nearestFood: FoodItem | null = null;
+      let bestFoodD = c.personality === 'GLOTON' ? 380 : 260;
+      const rotAge = this.getRotAge();
+      let bestFoodScore = Infinity;
+      for (const f of this.foodItems) {
+        const rotten = f.age > rotAge;
+        if (rotten && c.personality !== 'GLOTON') continue;
+        const d = dist(c.x, c.y, f.x, f.y);
+        if (d >= bestFoodD) continue;
+        // Crabs walk a little further for their favourite food
+        const score = d * (f.kind === c.favoriteFood ? 0.6 : 1);
+        if (score < bestFoodScore) {
+          bestFoodScore = score;
+          bestFoodD = d;
+          nearestFood = f;
+        }
+      }
+      if (nearestFood) bestFoodD = dist(c.x, c.y, nearestFood.x, nearestFood.y);
+
+      const flee = this.computeCursorReaction(c);
+
+      if (flee) {
+        c.targetX = flee.x;
+        c.targetY = flee.y;
+      } else if (nearestFood && (c.hunger < (c.personality === 'GLOTON' ? 96 : 88) || nearestFood.kind === 'CALCIUM')) {
+        c.targetX = nearestFood.x;
+        c.targetY = nearestFood.y;
+        c.pauseTimer = Math.min(c.pauseTimer, 0.1);
+        if (bestFoodD < 18) {
+          c.stats.foodsEaten++;
+          const isFav = nearestFood.kind === c.favoriteFood;
+          if (nearestFood.age > rotAge) {
+            c.health = clamp(c.health - 6, 0, 100);
+            this.setEmote(c, 'SAD', 1.6);
+            this.spawnNote(c.x, c.y - 24, `${c.name} comió restos podridos (-salud)`, '#FCA5A5');
+          } else if (isFav) {
+            c.happiness = clamp(c.happiness + 10, 0, 100);
+            this.setEmote(c, 'HEART', 1.6);
+          } else {
+            this.setEmote(c, 'NOTE', 1.0);
+          }
+          if (nearestFood.byPlayer) {
+            this.gainBond(c, isFav ? 4 : 2);
+            this.progressQuest('FEED', 1);
+            nearestFood.byPlayer = false;
+          }
+          if (nearestFood.kind === 'CALCIUM') {
+            c.calcium = clamp(c.calcium + 34, 0, 100);
+            c.hunger = clamp(c.hunger + 12, 0, 100);
+          } else if (nearestFood.kind === 'MANGROVE_LEAF') {
+            c.hunger = clamp(c.hunger + 36, 0, 100);
+            c.hydration = clamp(c.hydration + 10, 0, 100);
+          } else {
+            c.hunger = clamp(c.hunger + 32, 0, 100);
+            c.calcium = clamp(c.calcium + 8, 0, 100);
+          }
+          nearestFood.amount -= 0.5;
+          if (nearestFood.amount <= 0) {
+            this.foodItems = this.foodItems.filter((fi) => fi.id !== nearestFood!.id);
+          }
+          this.grantNacar(3);
+          if (c.species === 'FIDDLER' && this.pellets.length < 180) {
+            this.pellets.push({
+              x: c.x + randRange(-12, 12),
+              y: c.y + randRange(-10, 10),
+              r: randRange(1.8, 3.0),
+              tone: Math.random(),
+              alpha: 0.75,
+            });
+          }
+        }
+      } else {
+        if (c.hunger < 65 && this.biofilm[cellIdx] > 0.25) {
+          this.biofilm[cellIdx] = Math.max(0.05, this.biofilm[cellIdx] - dt * 0.08);
+          c.hunger = clamp(c.hunger + dt * 5.5, 0, 100);
+        }
+
+        if (c.behaviorTimer <= 0 || dist(c.x, c.y, c.targetX, c.targetY) < 16) {
+          if (c.species === 'FIDDLER' && c.sex === 'M' && c.waterDepth <= 0 && Math.random() < 0.34) {
+            c.behavior = 'WAVING';
+            c.behaviorTimer = randRange(1.8, 3.2);
+            return;
+          }
+          // Occasionally gravitate toward natural decor or shallow shore to hydrate
+          const wantSplash = c.hydration < 58 && Math.random() < 0.45;
+          const nearbyDecor =
+            !wantSplash && this.decorItems.length > 0 && Math.random() < 0.4
+              ? this.decorItems[Math.floor(Math.random() * this.decorItems.length)]
+              : null;
+
+          let tx: number;
+          let ty: number;
+          if (nearbyDecor && this.isWithinUnlockedBounds(nearbyDecor.x, nearbyDecor.y)) {
+            tx = clamp(nearbyDecor.x + randRange(-38, 38), bounds.minX + 25, bounds.maxX - 35);
+            ty = clamp(nearbyDecor.y + randRange(-32, 32), bounds.minY + 25, bounds.maxY - 35);
+          } else if (wantSplash) {
+            tx = randRange(bounds.minX + (bounds.maxX - bounds.minX) * 0.48, bounds.maxX - 45);
+            ty = randRange(bounds.minY + (bounds.maxY - bounds.minY) * 0.35, bounds.maxY - 35);
+          } else {
+            tx =
+              c.species === 'GHOST'
+                ? randRange(bounds.minX + (bounds.maxX - bounds.minX) * 0.45, bounds.maxX - 60)
+                : c.species === 'LAND_RED' || c.species === 'BLUE_ESTUARY'
+                ? randRange(bounds.minX + 25, bounds.minX + (bounds.maxX - bounds.minX) * 0.6)
+                : randRange(bounds.minX + 35, bounds.maxX - 80);
+            ty = randRange(bounds.minY + 30, bounds.maxY - 40);
+          }
+
+          // Playful crabs chase a random companion for a bit
+          if (c.personality === 'JUGUETON' && Math.random() < 0.4) {
+            const others = this.crabs.filter((o) => o.id !== c.id && o.behavior === 'FORAGING' && dist(c.x, c.y, o.x, o.y) < 220);
+            if (others.length > 0) {
+              const o = others[Math.floor(Math.random() * others.length)];
+              tx = o.x + randRange(-14, 14);
+              ty = o.y + randRange(-14, 14);
+              if (Math.random() < 0.5) this.setEmote(c, 'NOTE', 1.2);
+            }
+          }
+          if (this.isWithinUnlockedBounds(tx, ty) && this.getWaterDepth(tx, ty) <= maxSafeDepth) {
+            c.targetX = tx;
+            c.targetY = ty;
+          }
+          c.behaviorTimer = randRange(3.2, 6.5);
+          // Real crabs move in bursts: scuttle, freeze, look around
+          if (Math.random() < PERSONALITY_INFO[c.personality].pauseChance) {
+            c.pauseTimer = randRange(0.4, 1.6);
+          }
+        }
+      }
+    }
+
+    // Hydrodynamic physics when wading in water vs crisp traction on sand
+    const dx = c.targetX - c.x;
+    const dy = c.targetY - c.y;
+    const d = Math.hypot(dx, dy);
+    const inWater = c.waterDepth > 0;
+    const amphibWaterBoost = c.evolutionBranch === 'AMPHIBIOUS' && c.evolutionTier >= 2 ? 1.4 : 1.0;
+    const dragFactor = inWater ? clamp((1 - c.waterDepth * 1.45) * amphibWaterBoost, 0.42, 1.15) : 1.0;
+
+    let desiredVx = 0;
+    let desiredVy = 0;
+    let speedMag = 0;
+
+    if (c.pauseTimer > 0) {
+      c.pauseTimer -= dt;
+    }
+    const paused = c.pauseTimer > 0 && c.behavior !== 'SCUTTLING_HIDE' && !tooDeep;
+
+    // Substrate traction: sticky mud, loose dry sand, firm damp sand
+    const cellMoistNow = this.moisture[cellIdx];
+    const mudLover = c.species === 'LAND_RED' || c.species === 'BLUE_ESTUARY' || c.species === 'MANGROVE_TREE';
+    const traction = inWater
+      ? 1
+      : cellMoistNow > 0.74
+      ? mudLover
+        ? 0.96
+        : 0.8
+      : cellMoistNow < 0.24
+      ? c.species === 'GHOST'
+        ? 1.12
+        : 0.9
+      : 1;
+
+    if (d > 4 && !paused) {
+      const speciesSpeed =
+        c.species === 'GHOST'
+          ? 1.48
+          : c.species === 'BLUE_ESTUARY'
+          ? 0.85
+          : c.species === 'COCONUT'
+          ? 0.7
+          : c.species === 'DECORATOR'
+          ? 0.75
+          : 1.0;
+      const agileSpeedBoost = c.evolutionBranch === 'AGILE' && c.evolutionTier >= 1 ? 1.3 : 1.0;
+      const nightBoost = c.species === 'GHOST' && (this.timeOfDay >= 0.78 || this.timeOfDay < 0.08) ? 1.2 : 1;
+      const stressBoost = c.stress > 45 ? 1.45 : 1;
+      const shellDrag = c.species === 'HERMIT' && c.shellFit < 0.75 ? 0.82 : 1;
+      const arrive = clamp(d / 30, 0.35, 1);
+      const baseSpeed =
+        (c.behavior === 'SCUTTLING_HIDE' ? 118 : 48) *
+        speciesSpeed *
+        agileSpeedBoost *
+        PERSONALITY_INFO[c.personality].speedMult *
+        nightBoost *
+        stressBoost *
+        shellDrag *
+        (c.stage === 'JUVENIL' ? 1.12 : 0.96) *
+        (1.06 - (c.sizeVar - 1) * 0.6);
+      speedMag = baseSpeed * dragFactor * traction * arrive;
+      desiredVx = (dx / d) * speedMag;
+      desiredVy = (dy / d) * speedMag;
+    }
+
+    if (inWater) {
+      const flow = this.getWaterFlow(c.x, c.y);
+      const buoyPush = clamp(c.waterDepth * 1.6, 0.25, 1.0);
+      // Add tidal current drift & subtle buoyancy push back if exceeding comfortable depth
+      desiredVx += flow.fx * buoyPush - (tooDeep ? 28 : 0);
+      desiredVy += flow.fy * buoyPush - (tooDeep ? 20 : 0);
+      const blend = Math.min(1, dt * 4.4);
+      c.vx += (desiredVx - c.vx) * blend;
+      c.vy += (desiredVy - c.vy) * blend;
+    } else {
+      // Mass-dependent acceleration: heavy crabs lumber, ghost crabs snap into a sprint
+      const accel =
+        (c.species === 'COCONUT' ? 3 : c.species === 'BLUE_ESTUARY' ? 4.5 : c.species === 'GHOST' ? 12 : 8) /
+        Math.max(0.8, c.sizeVar * stageScale(c.stage));
+      const blend = Math.min(1, dt * accel * (traction < 0.85 ? 0.7 : 1));
+      c.vx += (desiredVx - c.vx) * blend;
+      c.vy += (desiredVy - c.vy) * blend;
+    }
+
+    const moveSpeed = Math.hypot(c.vx, c.vy);
+    if (moveSpeed > 2) {
+      const nextX = clamp(c.x + c.vx * dt, bounds.minX + 12, bounds.maxX - 12);
+      const nextY = clamp(c.y + c.vy * dt, bounds.minY + 12, bounds.maxY - 12);
+      const nextDepth = this.getWaterDepth(nextX, nextY);
+      // Allow entering shallow water freely; resist wading into deep abyss unless already deep
+      if (nextDepth <= maxSafeDepth + 0.08 || nextDepth < c.waterDepth) {
+        c.stats.distance += Math.hypot(nextX - c.x, nextY - c.y);
+        c.x = nextX;
+        c.y = nextY;
+      } else {
+        c.vx *= -0.3;
+        c.vy *= -0.3;
+      }
+      c.legPhase += dt * (moveSpeed * (inWater ? 0.2 : 0.28));
+      c.facing = Math.atan2(c.vy, c.vx) + Math.PI * 0.5;
+    }
+
+    // Body orientation: true crabs scuttle sideways, hermits & coconut crabs walk forward
+    if (moveSpeed > 8) {
+      const motion = Math.atan2(c.vy, c.vx);
+      let targetHeading: number;
+      if (c.species === 'HERMIT' || c.species === 'COCONUT') {
+        targetHeading = motion + Math.PI * 0.5;
+      } else {
+        const optA = motion;
+        const optB = motion + Math.PI;
+        targetHeading = Math.abs(angleDelta(optA, c.heading)) < Math.abs(angleDelta(optB, c.heading)) ? optA : optB;
+      }
+      const turnRate = c.species === 'COCONUT' ? 3 : c.species === 'GHOST' ? 9 : 6;
+      c.heading += angleDelta(targetHeading, c.heading) * Math.min(1, dt * turnRate);
+    } else if (paused && c.personality === 'CURIOSO' && this.pointerInside) {
+      // Curious crabs swivel to watch the cursor while standing still
+      const look = Math.atan2(this.pointerY - c.y, this.pointerX - c.x) + Math.PI * 0.5;
+      c.heading += angleDelta(look, c.heading) * Math.min(1, dt * 2.5);
+    }
+
+    // Footprints in damp sand and mud
+    if (!inWater && moveSpeed > 6 && cellMoistNow > 0.42) {
+      c.stepAccum += moveSpeed * dt;
+      const stride = 7 * stageScale(c.stage) * c.sizeVar;
+      if (c.stepAccum > stride) {
+        c.stepAccum = 0;
+        c.stepSide = -c.stepSide;
+        if (this.footprints.length > 420) this.footprints.shift();
+        const perp = Math.atan2(c.vy, c.vx) + Math.PI * 0.5;
+        const spread = 7 * stageScale(c.stage) * c.sizeVar;
+        this.footprints.push({
+          x: c.x + Math.cos(perp) * spread * c.stepSide,
+          y: c.y + 4 + Math.sin(perp) * spread * c.stepSide * 0.6,
+          angle: Math.atan2(c.vy, c.vx),
+          life: 0,
+          maxLife: cellMoistNow > 0.74 ? 9 : 5.5,
+          size: (c.species === 'COCONUT' ? 2.2 : 1.4) * stageScale(c.stage),
+        });
+      }
+    }
+
+    const nowDepth = this.getWaterDepth(c.x, c.y);
+    const nowInWater = nowDepth > 0;
+    if (!c.wasInWater && nowInWater) {
+      // Entry splash + concentric ripple!
+      this.spawnWaterRipple(c.x, c.y + 4, 28, 0.78);
+      this.spawnWaterSplash(c.x, c.y + 2, 7);
+      if (this.splashSoundCooldown <= 0) {
+        soundEngine.playWaterSplash();
+        this.splashSoundCooldown = 0.28;
+      }
+    } else if (c.wasInWater && !nowInWater) {
+      // Exit shore ripple
+      this.spawnWaterRipple(c.x, c.y + 4, 20, 0.52);
+    } else if (nowInWater && moveSpeed > 12 && Math.random() < dt * (moveSpeed * 0.14)) {
+      // Trailing hydrodynamic wake ripple while wading
+      this.spawnWaterRipple(c.x - c.vx * 0.06, c.y + 4 - c.vy * 0.06, 17 + nowDepth * 12, 0.45);
+    }
+
+    c.waterDepth = nowDepth;
+    c.wasInWater = nowInWater;
+  }
+
+  private updateBurrows(dt: number) {
+    for (let i = this.burrows.length - 1; i >= 0; i--) {
+      const b = this.burrows[i];
+      b.age += dt;
+      const idx = this.gridIndexAt(b.x, b.y);
+      b.moisture = this.moisture[idx];
+      if (!b.crabId && !b.hasExuvia && b.age > 95) {
+        this.burrows.splice(i, 1);
+      }
+    }
+    for (let i = this.foodItems.length - 1; i >= 0; i--) {
+      this.foodItems[i].age += dt;
+      if (this.foodItems[i].age > 110) {
+        this.foodItems.splice(i, 1);
+      }
+    }
+  }
+
+  private updateEffects(dt: number) {
+    for (let i = this.waterRipples.length - 1; i >= 0; i--) {
+      const r = this.waterRipples[i];
+      r.life += dt;
+      const p = r.life / r.maxLife;
+      r.radius = 6 + (r.maxRadius - 6) * (1 - Math.pow(1 - p, 2));
+      if (r.life >= r.maxLife) {
+        this.waterRipples.splice(i, 1);
+      }
+    }
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += p.gravity * dt;
+      if (p.life >= p.maxLife) {
+        this.particles.splice(i, 1);
+      }
+    }
+    for (let i = this.sandTapRipples.length - 1; i >= 0; i--) {
+      const sr = this.sandTapRipples[i];
+      sr.life += dt;
+      if (sr.life >= sr.maxLife) {
+        this.sandTapRipples.splice(i, 1);
+      }
+    }
+    for (let i = this.notes.length - 1; i >= 0; i--) {
+      const n = this.notes[i];
+      n.life += dt;
+      n.y -= 18 * dt;
+      if (n.life >= n.maxLife) {
+        this.notes.splice(i, 1);
+      }
+    }
+  }
+
+  private spawnWaterRipple(x: number, y: number, maxRadius: number, alpha: number) {
+    if (this.waterRipples.length > 75) {
+      this.waterRipples.shift();
+    }
+    this.waterRipples.push({
+      x,
+      y,
+      radius: 6,
+      maxRadius,
+      alpha,
+      life: 0,
+      maxLife: 0.72,
+    });
+  }
+
+  private spawnWaterSplash(x: number, y: number, count: number) {
+    for (let i = 0; i < count; i++) {
+      const a = randRange(-Math.PI, 0);
+      const spd = randRange(30, 82);
+      this.particles.push({
+        x: x + randRange(-6, 6),
+        y: y + randRange(-3, 3),
+        vx: Math.cos(a) * spd + randRange(-14, 14),
+        vy: Math.sin(a) * spd - randRange(12, 34),
+        size: randRange(1.8, 3.4),
+        color: Math.random() > 0.35 ? '#BAE6FD' : '#E0F2FE',
+        alpha: 0.9,
+        life: 0,
+        maxLife: randRange(0.28, 0.52),
+        gravity: 210,
+      });
+    }
+  }
+
+  private spawnSandBurst(x: number, y: number, count: number, color: string) {
+    for (let i = 0; i < count; i++) {
+      const a = randRange(-Math.PI, 0);
+      const spd = randRange(35, 110);
+      this.particles.push({
+        x: x + randRange(-8, 8),
+        y: y + randRange(-5, 5),
+        vx: Math.cos(a) * spd + randRange(-25, 25),
+        vy: Math.sin(a) * spd - randRange(15, 45),
+        size: randRange(2, 4.5),
+        color,
+        alpha: 0.95,
+        life: 0,
+        maxLife: randRange(0.35, 0.7),
+        gravity: 230,
+      });
+    }
+  }
+
+  private spawnNote(x: number, y: number, text: string, color: string) {
+    this.notes.push({
+      id: uid('nt'),
+      x: clamp(x, 150, WORLD_W - 150),
+      y: clamp(y, 85, WORLD_H - 60),
+      text,
+      color,
+      life: 0,
+      maxLife: 2.4,
+    });
+  }
+
+  private triggerShake(duration: number, intensity: number) {
+    this.shakeTime = duration;
+    this.shakeIntensity = intensity;
+  }
+
+  private computeHappinessAvg(): number {
+    if (this.crabs.length === 0) return 0;
+    return Math.round(this.crabs.reduce((sum, c) => sum + c.happiness, 0) / this.crabs.length);
+  }
+
+  private computeEcoHealth(): number {
+    if (this.crabs.length === 0) return 0;
+    const avgCrabHealth = this.crabs.reduce((sum, c) => sum + c.health, 0) / this.crabs.length;
+    const avgHappy = this.computeHappinessAvg();
+    let avgOx = 0;
+    let avgMoist = 0;
+    for (let i = 0; i < this.oxygen.length; i++) {
+      avgOx += this.oxygen[i];
+      avgMoist += this.moisture[i];
+    }
+    avgOx /= this.oxygen.length;
+    avgMoist /= this.moisture.length;
+    const speciesDiversity = Math.min(1, new Set(this.crabs.map((c) => c.species)).size / 4);
+    return Math.round(
+      clamp(
+        avgCrabHealth * 0.4 + avgHappy * 0.14 + avgOx * 100 * 0.18 + avgMoist * 100 * 0.12 + speciesDiversity * 16,
+        0,
+        100
+      )
+    );
+  }
+
+  private getTidePhase(): TidePhase {
+    if (this.timeOfDay < 0.25) return 'MAREA_BAJA';
+    if (this.timeOfDay < 0.55) return 'SOL_ALTO';
+    if (this.timeOfDay < 0.78) return 'MAREA_CRECIENTE';
+    return 'MAREA_ALTA';
+  }
+
+  private buildSelectedInspect(): SelectedInspect | null {
+    if (!this.selectedId || !this.selectedType) return null;
+
+    if (this.selectedType === 'CRAB') {
+      const c = this.crabs.find((cr) => cr.id === this.selectedId);
+      if (!c) return null;
+      const guide = SPECIES_GUIDE[c.species];
+      const behaviorText: Record<Crab['behavior'], string> = {
+        FORAGING: 'Forrajeando detritus y algas',
+        WAVING: 'Agitando pinza (cortejo y territorio)',
+        COURTING: (() => {
+          const p = c.courtshipPartnerId ? this.crabs.find((cr) => cr.id === c.courtshipPartnerId) : null;
+          return p
+            ? `Danza de cortejo con ${p.name} (${Math.round(c.courtshipProgress * 100)}%)`
+            : 'Realizando danza de cortejo';
+        })(),
+        SCUTTLING_HIDE: 'Huyendo hacia madriguera',
+        CLIMBING_ROOTS: this.isTerrariumMode()
+          ? 'Aferrado a raíces de mangle sobre la poza'
+          : 'Aferrado a raíces de mangle sobre la marea',
+        DIGGING: 'Excavando nueva madriguera',
+        BURROWED_REST: this.isTerrariumMode() ? 'Refugiado bajo el sustrato' : 'Refugiado bajo la arena',
+        BURROWED_MOLTING: 'En ecdisis (muda bajo tierra)',
+        EMERGING: 'Saliendo de su madriguera',
+        NAPPING: 'Durmiendo una siesta al aire libre',
+        SPARRING: 'Peleando por territorio (clic para separar)',
+        CARRIED: 'En tu mano · suelta para dejarlo',
+      };
+      const persona = PERSONALITY_INFO[c.personality];
+      const bondTier = getBondTier(c.bond);
+      const daysHere = Math.max(0, this.day - c.bornDay);
+      const biography = [
+        c.parents ? `Nació en el santuario el día ${c.bornDay}, hijo de ${c.parents}.` : `Llegó al santuario el día ${c.bornDay} (${daysHere} días contigo).`,
+        `Ha comido ${c.stats.foodsEaten} veces, recibido ${c.stats.timesPetted} cuidados y caminado ${Math.round(c.stats.distance / 40)} m.`,
+        c.stats.escapes > 0 ? `Escapó ${c.stats.escapes} vez${c.stats.escapes > 1 ? 'es' : ''} de aves depredadoras.` : '',
+        c.species === 'HERMIT' ? (c.shellFit < 0.75 ? 'Su concha le aprieta: recoge una caracola para él.' : 'Su concha le queda cómoda.') : '',
+        c.species === 'DECORATOR' ? `Camuflaje vivo: ${c.decorLoad}/5 fragmentos (menos visible para aves).` : '',
+      ].filter(Boolean);
+
+      const evoTitle =
+        c.evolutionBranch !== 'NONE' && c.evolutionTier > 0
+          ? EVOLUTION_TREE[c.evolutionBranch].nodes[c.evolutionTier - 1].title
+          : undefined;
+
+      return {
+        type: 'CRAB',
+        id: c.id,
+        title: `${c.name} · ${guide.commonName}`,
+        subtitle: `${STAGE_LABELS[c.stage]} · ${c.sex === 'M' ? 'Macho' : 'Hembra'} · ${c.moltCount} mudas`,
+        evolutionLabel: evoTitle,
+        details: [
+          { label: 'Hambre', value: `${Math.round(c.hunger)}%`, ratio: c.hunger / 100, tone: c.hunger < 30 ? 'warn' : 'normal' },
+          { label: 'Humedad branquial', value: `${Math.round(c.hydration)}%`, ratio: c.hydration / 100, tone: c.hydration < 30 ? 'warn' : 'normal' },
+          { label: 'Felicidad', value: `${Math.round(c.happiness)}%`, ratio: c.happiness / 100, tone: c.happiness >= 75 ? 'good' : c.happiness < 40 ? 'warn' : 'normal' },
+          { label: 'Calcio', value: `${Math.round(c.calcium)}%`, ratio: c.calcium / 100, tone: c.calcium < 40 ? 'warn' : 'good' },
+          {
+            label: nextStage(c.stage) ? 'Crecimiento' : 'Ciclo de mutación',
+            value:
+              nextStage(c.stage) || c.evolutionTier < 2
+                ? `${Math.round(Math.min(100, c.growthProgress * 100))}%`
+                : 'Máximo',
+            ratio: Math.min(1, c.growthProgress),
+            tone: 'good',
+          },
+        ],
+        note:
+          c.softShellTimer > 0
+            ? 'Caparazón recién mudado aún blando'
+            : c.waterDepth > 0
+            ? this.isTerrariumMode()
+              ? 'Chapoteando y refrescándose en la poza del terrario'
+              : 'Chapoteando y refrescándose en la corriente de marea'
+            : c.careCooldown <= 0
+            ? `${behaviorText[c.behavior]} · Clic de nuevo: limpiar branquias · Arrastra: cargar · Clic der.: guiar`
+            : `${behaviorText[c.behavior]} · Arrastra para cargarlo · Clic derecho para guiar`,
+        canCare: c.careCooldown <= 0 && c.behavior !== 'CARRIED',
+        crab: {
+          name: c.name,
+          species: c.species,
+          personality: c.personality,
+          personalityLabel: persona.label,
+          personalityDesc: persona.description,
+          bond: Math.round(c.bond),
+          bondLabel: bondTier.label,
+          bondPerk: bondTier.perk,
+          favoriteFoodLabel: FOOD_LABELS[c.favoriteFood].label,
+          isFavorite: c.isFavorite,
+          biography,
+          careCooldown: Math.ceil(c.careCooldown),
+        },
+      };
+    }
+
+    const b = this.burrows.find((br) => br.id === this.selectedId);
+    if (!b) return null;
+    const occupant = b.crabId ? this.crabs.find((c) => c.id === b.crabId) : null;
+    let status = 'Madriguera vacía';
+    let note = 'Mantiene el suelo oxigenado por bioturbación.';
+    if (b.kind === 'TRAPPED' && occupant) {
+      status = `Sellada por arena seca (${occupant.name})`;
+      note = 'Usa Excavar [2] o el botón inferior para rescatar al cangrejo atrapado.';
+    } else if (b.kind === 'MOLT' && occupant) {
+      status = `Cámara de ecdisis (${occupant.name})`;
+      note =
+        occupant.moltProgress < 0.85
+          ? `Muda al ${Math.round(occupant.moltProgress * 100)}%. No perturbar hasta que endurezca.`
+          : 'Muda completada: excava para recoger la exuvia calcificada.';
+    } else if (b.kind === 'REST' && occupant) {
+      status = `Refugio ocupado (${occupant.name})`;
+      note = this.isTerrariumMode()
+        ? 'Descansando bajo el sustrato del terrario.'
+        : 'Descansando de la marea, tormenta o calor.';
+    } else if (b.hasExuvia) {
+      status = 'Exuvia abandonada dentro';
+      note = 'Excava para recolectar calcio y nácar del caparazón viejo.';
+    }
+
+    const style = BURROW_STYLE[b.species];
+    const spName = SPECIES_GUIDE[b.species].commonName;
+
+    return {
+      type: 'BURROW',
+      id: b.id,
+      title: `Madriguera de ${spName}`,
+      subtitle: `${status} · ${style.moundLabel}`,
+      details: [
+        { label: 'Humedad', value: `${Math.round(b.moisture * 100)}%`, ratio: b.moisture, tone: b.moisture < 0.25 ? 'warn' : 'good' },
+        { label: 'Bolitas de arena', value: `${b.pellets}`, tone: 'normal' },
+      ],
+      note,
+      canDig: true,
+    };
+  }
+
+  private buildRoster(): CrabRosterEntry[] {
+    const entries: CrabRosterEntry[] = this.crabs.map((c) => {
+      const needs: CrabRosterEntry['needs'] = [];
+      const burrow = c.burrowId ? this.burrows.find((b) => b.id === c.burrowId) : null;
+      if (burrow?.kind === 'TRAPPED') needs.push('ATRAPADO');
+      if (c.behavior === 'BURROWED_MOLTING') needs.push('MUDA');
+      if (c.hunger < 30) needs.push('HAMBRE');
+      if (c.hydration < 30) needs.push('SED');
+      if (c.health < 45) needs.push('SALUD');
+      if (c.species === 'HERMIT' && c.shellFit < 0.75) needs.push('CONCHA');
+      if (this.moldPatches.some((m) => dist(c.x, c.y, m.x, m.y) < m.radius + 14)) needs.push('HONGO');
+      return {
+        id: c.id,
+        name: c.name,
+        species: c.species,
+        stage: c.stage,
+        sex: c.sex,
+        personality: c.personality,
+        bond: Math.round(c.bond),
+        health: Math.round(c.health),
+        happiness: Math.round(c.happiness),
+        needs,
+        burrowed: this.isBurrowedBehavior(c),
+        isFavorite: c.isFavorite,
+      };
+    });
+    const urgency = (e: CrabRosterEntry) =>
+      e.needs.filter((n) => n !== 'MUDA').length * 10 + (100 - e.health) * 0.1;
+    entries.sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite) || urgency(b) - urgency(a) || b.bond - a.bond);
+    return entries;
+  }
+
+  private buildEvolutionStats(): EvolutionStats {
+    const branchCounts: EvolutionStats['branchCounts'] = {
+      ARMORED: { tier1: 0, tier2: 0 },
+      AMPHIBIOUS: { tier1: 0, tier2: 0 },
+      AGILE: { tier1: 0, tier2: 0 },
+    };
+    let eligibleForBoost = 0;
+
+    for (const c of this.crabs) {
+      if (c.evolutionTier < 2) eligibleForBoost++;
+      if (c.evolutionBranch !== 'NONE' && c.evolutionTier > 0) {
+        if (c.evolutionTier === 1) branchCounts[c.evolutionBranch].tier1++;
+        else branchCounts[c.evolutionBranch].tier2++;
+      }
+    }
+
+    return {
+      focus: this.evolutionFocus,
+      unlockedNodes: Array.from(this.unlockedEvolutionNodes),
+      branchCounts,
+      eligibleForBoost,
+    };
+  }
+
+  private buildSnapshot(): HudSnapshot {
+    let avgOx = 0;
+    for (let i = 0; i < this.oxygen.length; i++) avgOx += this.oxygen[i];
+    avgOx = Math.round((avgOx / this.oxygen.length) * 100);
+
+    const burrowedCount = this.crabs.filter(
+      (c) => c.behavior === 'BURROWED_REST' || c.behavior === 'BURROWED_MOLTING'
+    ).length;
+
+    const unlockedSpecies = Array.from(new Set(this.crabs.map((c) => c.species)));
+    const habInfo = HABITAT_TIERS[this.habitatTier];
+
+    let predatorAlertText: string | null = null;
+    if (this.predator.active) {
+      const birdName = this.predator.species === 'GULL' ? 'Gaviota de estero' : 'Garza blanca';
+      if (this.predator.state === 'DIVING') {
+        const target = this.predator.targetCrabId
+          ? this.crabs.find((c) => c.id === this.predator.targetCrabId)
+          : null;
+        predatorAlertText = target
+          ? `¡${birdName} en picada sobre ${target.name}! Haz clic en el ave para ahuyentarla`
+          : `¡${birdName} atacando en el estuario!`;
+      } else if (this.predator.state === 'CIRCLING') {
+        const target = this.predator.targetCrabId
+          ? this.crabs.find((c) => c.id === this.predator.targetCrabId)
+          : null;
+        predatorAlertText = target
+          ? `${birdName} acechando a ${target.name} (expuesto) · Haz clic en el ave o planta mangles`
+          : `${birdName} acechando cangrejos expuestos`;
+      } else if (this.predator.state === 'CRUISING') {
+        predatorAlertText = `${birdName} patrullando · Los cangrejos fuera de la sombra están en riesgo`;
+      }
+    }
+
+    return {
+      day: this.day,
+      season: this.getSeason(),
+      seasonDay: this.getSeasonDay(),
+      tidePhase: this.getTidePhase(),
+      tideLevel: this.tideLevel,
+      timeOfDay: this.timeOfDay,
+      weather: this.weather,
+      weatherTimer: Math.max(0, Math.ceil(this.weatherTimer)),
+      mapLevel: this.mapLevel,
+      habitatTier: this.habitatTier,
+      prestigeCycles: this.prestigeCycles,
+      canAdvanceHabitat: this.mapLevel >= 4 && this.nacar >= this.getHabitatAdvanceCost(),
+      habitatAdvanceCost: this.getHabitatAdvanceCost(),
+      nacarMultiplier: this.getNacarMultiplier(),
+      difficultyMultiplier: this.getDifficultyMultiplier(),
+      discoveredSpecies: Array.from(this.discoveredSpecies),
+      pendingUnlockSpecies: this.pendingUnlockSpecies,
+      pearls: this.pearls,
+      nacarPerMin: Math.round(this.computePassiveCycleNacar() * (60 / PASSIVE_CYCLE_SEC)),
+      frenzyTimer: Math.ceil(this.frenzyTimer),
+      frenzyCooldown: Math.ceil(this.frenzyCooldown),
+      moltBoostTimer: Math.ceil(this.moltBoostTimer),
+      moltBoostCooldown: Math.ceil(this.moltBoostCooldown),
+      hasAutoCollector: this.hasAutoCollector,
+      roster: this.buildRoster(),
+      quests: this.quests.map((q) => ({ ...q })),
+      counters: { ...this.counters },
+      moldCount: this.moldPatches.length,
+      rottenCount: this.foodItems.filter((f) => f.age > this.getRotAge()).length,
+      timeScale: this.timeScale,
+      maxPopulation: this.getMaxPopulation(),
+      carryingName: this.carriedCrabId ? this.crabs.find((c) => c.id === this.carriedCrabId)?.name ?? null : null,
+      crabCount: this.crabs.length,
+      burrowedCount,
+      speciesPresent: unlockedSpecies.length,
+      unlockedSpecies,
+      ecosystemHealth: this.computeEcoHealth(),
+      happinessAvg: this.computeHappinessAvg(),
+      soilOxygen: avgOx,
+      decorCount: this.decorItems.length,
+      shadeCoverage: this.computeShadeCoverage(),
+      nacar: this.nacar,
+      shovelLevel: this.shovelLevel,
+      hasSprinkler: this.hasSprinkler,
+      calciumRocks: this.calciumRocks.length,
+      excavationsDone: this.excavationsDone,
+      moltsCompleted: this.moltsCompleted,
+      rescuedCount: this.rescuedCount,
+      predatorWarning: this.predator.active && this.predator.state !== 'LEAVING',
+      predatorAlertText,
+      evolutionStats: this.buildEvolutionStats(),
+      selectedInspect: this.buildSelectedInspect(),
+      crabLog: this.crabLog,
+      victoryReached: this.victoryReached,
+      freeMode: this.freeMode,
+      gameOverReason: this.gameOverReason,
+    };
+  }
+
+  private emitHud() {
+    this.onHudUpdate(this.buildSnapshot());
+  }
+
+  // ==================== RENDERING ====================
+  private render() {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const terrarium = this.isTerrariumMode();
+    ctx.fillStyle = terrarium ? '#19120E' : '#0F2D33';
+    ctx.fillRect(0, 0, this.canvas.width / this.dpr, this.canvas.height / this.dpr);
+
+    let sx = 0;
+    let sy = 0;
+    if (this.shakeTime > 0) {
+      sx = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+      sy = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+    }
+
+    ctx.translate(this.viewOffsetX + sx, this.viewOffsetY + sy);
+    ctx.scale(this.viewScale, this.viewScale);
+
+    const b = this.getCurrentBounds();
+    if (terrarium) {
+      this.renderTerrariumRoomBackdrop(ctx, b);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+      ctx.clip();
+    }
+
+    ctx.drawImage(this.terrainCanvas, 0, 0);
+    this.renderTerrainOverlays(ctx);
+    this.renderFootprints(ctx);
+    this.renderTideWater(ctx);
+    this.renderWaterRipples(ctx);
+    this.renderMarineLife(ctx);
+    this.renderRewardBottles(ctx);
+    this.renderCalciumRocks(ctx);
+    this.renderDecorItems(ctx);
+    this.renderHiddenClues(ctx);
+    this.renderMold(ctx);
+    this.renderPellets(ctx);
+    this.renderBurrows(ctx);
+    this.renderShadeZones(ctx);
+    this.renderFood(ctx);
+    this.renderTideFinds(ctx);
+    this.renderCourtshipFloor(ctx);
+    this.renderSandTapRipples(ctx);
+
+    const sortedCrabs = [...this.crabs].sort((a, b) => a.y - b.y);
+    for (const c of sortedCrabs) {
+      if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && c.behavior !== 'CARRIED') {
+        this.renderCrab(ctx, c);
+      }
+    }
+
+    this.renderMangroves(ctx);
+
+    const carried = this.carriedCrabId ? this.crabs.find((c) => c.id === this.carriedCrabId) : null;
+    if (carried) this.renderCrab(ctx, carried);
+
+    if (this.locatePing) {
+      const lp = this.locatePing;
+      const t = 1 - lp.life / 1.6;
+      ctx.save();
+      ctx.strokeStyle = `rgba(253, 230, 138, ${1 - t})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(lp.x, lp.y, 14 + t * 60, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (this.predator.active) {
+      this.renderPredator(ctx);
+    }
+
+    this.renderParticles(ctx);
+    this.renderWeatherOverlay(ctx);
+
+    if (terrarium) {
+      this.renderAtmosphere(ctx);
+      ctx.restore();
+      this.renderTerrariumEnclosure(ctx, b);
+    } else {
+      this.renderLockedMistBorder(ctx);
+      this.renderAtmosphere(ctx);
+    }
+
+    this.renderNotes(ctx);
+
+    if (this.pointerInside && !this.paused) {
+      this.renderToolCursor(ctx);
+    }
+
+    ctx.restore();
+  }
+
+  private renderTerrainOverlays(ctx: CanvasRenderingContext2D) {
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const idx = r * GRID_COLS + c;
+        const x = c * CELL_W;
+        const y = r * CELL_H;
+        const moist = this.moisture[idx];
+        const bio = this.biofilm[idx];
+        const crater = this.craters[idx];
+
+        if (moist > 0.48) {
+          ctx.fillStyle = `rgba(42, 34, 24, ${(moist - 0.45) * 0.34})`;
+          ctx.fillRect(x, y, CELL_W + 0.6, CELL_H + 0.6);
+        } else if (moist < 0.24) {
+          ctx.fillStyle = `rgba(240, 224, 194, ${(0.28 - moist) * 0.45})`;
+          ctx.fillRect(x, y, CELL_W + 0.6, CELL_H + 0.6);
+        }
+
+        if (bio > 0.36 && this.elevation[idx] > 0.25) {
+          ctx.fillStyle = `rgba(88, 128, 72, ${(bio - 0.36) * 0.24})`;
+          ctx.beginPath();
+          ctx.ellipse(x + CELL_W * 0.5, y + CELL_H * 0.5, CELL_W * 0.45, CELL_H * 0.38, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (crater > 0.05) {
+          ctx.fillStyle = `rgba(48, 36, 24, ${crater * 0.35})`;
+          ctx.beginPath();
+          ctx.ellipse(x + CELL_W * 0.5, y + CELL_H * 0.5, 16, 11, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = `rgba(222, 198, 160, ${crater * 0.4})`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  private renderTideWater(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.0014;
+    const blend = this.getSeasonBlend();
+    const sCurr = SEASON_INFO[blend.current];
+    const sNext = SEASON_INFO[blend.next];
+
+    if (this.isTerrariumMode()) {
+      const pool = this.getTerrariumPool();
+      ctx.save();
+
+      // Stone/pebble rim around the terrarium water dish
+      ctx.fillStyle = '#57534E';
+      ctx.beginPath();
+      ctx.ellipse(pool.cx, pool.cy, pool.rx + 10, pool.ry + 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#36322E';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const stoneCount = 24;
+      for (let i = 0; i < stoneCount; i++) {
+        const ang = (i / stoneCount) * Math.PI * 2;
+        const sx = pool.cx + Math.cos(ang) * (pool.rx + 5);
+        const sy = pool.cy + Math.sin(ang) * (pool.ry + 4);
+        ctx.fillStyle = i % 3 === 0 ? '#78716C' : i % 3 === 1 ? '#A8A29E' : '#57534E';
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, 8 + (i % 3) * 2, 5.5 + (i % 2) * 1.5, ang, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#292524';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // Clear terrarium pond water fill
+      const waterGrad = ctx.createRadialGradient(
+        pool.cx - pool.rx * 0.25,
+        pool.cy - pool.ry * 0.25,
+        8,
+        pool.cx,
+        pool.cy,
+        pool.rx
+      );
+      waterGrad.addColorStop(0, lerpRgbaStr(sCurr.waterStops[0], sNext.waterStops[0], blend.t));
+      waterGrad.addColorStop(0.65, lerpRgbaStr(sCurr.waterStops[1], sNext.waterStops[1], blend.t));
+      waterGrad.addColorStop(1, lerpRgbaStr(sCurr.waterStops[2], sNext.waterStops[2], blend.t));
+      ctx.fillStyle = waterGrad;
+      ctx.beginPath();
+      ctx.ellipse(pool.cx, pool.cy, pool.rx, pool.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Gentle caustic shimmer inside the water dish
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.35)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(
+        pool.cx + Math.sin(t) * 4,
+        pool.cy + Math.cos(t * 0.9) * 2.5,
+        pool.rx * 0.72,
+        pool.ry * 0.68,
+        0,
+        0.2,
+        Math.PI * 1.35
+      );
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(pool.cx, pool.cy, pool.rx - 1, pool.ry - 1, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.restore();
+      return;
+    }
+
+    const advance = this.tideLevel * 225;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(WORLD_W, WORLD_H);
+    ctx.lineTo(WORLD_W * 0.36 - advance * 0.75, WORLD_H);
+
+    const steps = 14;
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      const wx = WORLD_W * (0.36 + f * 0.64) - advance * 0.72;
+      const wy = WORLD_H * (1.0 - f * 0.72) - advance * 0.52 + Math.sin(t + f * 7) * 9;
+      ctx.lineTo(wx, wy);
+    }
+    ctx.lineTo(WORLD_W, WORLD_H * 0.14 - advance * 0.3);
+    ctx.closePath();
+
+    const waterGrad = ctx.createLinearGradient(WORLD_W * 0.5, WORLD_H * 0.5, WORLD_W, WORLD_H);
+    waterGrad.addColorStop(0, lerpRgbaStr(sCurr.waterStops[0], sNext.waterStops[0], blend.t));
+    waterGrad.addColorStop(0.45, lerpRgbaStr(sCurr.waterStops[1], sNext.waterStops[1], blend.t));
+    waterGrad.addColorStop(1, lerpRgbaStr(sCurr.waterStops[2], sNext.waterStops[2], blend.t));
+    ctx.fillStyle = waterGrad;
+    ctx.fill();
+
+    ctx.strokeStyle = blend.current === 'INVIERNO' ? 'rgba(226, 240, 252, 0.58)' : 'rgba(245, 250, 252, 0.58)';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      const wx = WORLD_W * (0.36 + f * 0.64) - advance * 0.72;
+      const wy = WORLD_H * (1.0 - f * 0.72) - advance * 0.52 + Math.sin(t + f * 7) * 9;
+      if (i === 0) ctx.moveTo(wx, wy);
+      else ctx.lineTo(wx, wy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private renderCalciumRocks(ctx: CanvasRenderingContext2D) {
+    for (const rk of this.calciumRocks) {
+      ctx.save();
+      ctx.translate(rk.x, rk.y);
+      if (rk.pulseTimer && rk.pulseTimer > 0) {
+        const sc = 1 + Math.sin(rk.pulseTimer * 16) * 0.08;
+        ctx.scale(sc, sc);
+        ctx.strokeStyle = `rgba(254, 240, 138, ${Math.min(1, rk.pulseTimer * 1.4)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(0, 2, rk.radius + 8, (rk.radius + 8) * 0.68, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(20, 18, 15, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(2, 6, rk.radius + 3, rk.radius * 0.65, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#EAE4D7';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rk.radius, rk.radius * 0.72, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#9C9483';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = '#CBBFA9';
+      ctx.beginPath();
+      ctx.arc(-6, -3, 5, 0, Math.PI * 2);
+      ctx.arc(6, 2, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private renderWaterRipples(ctx: CanvasRenderingContext2D) {
+    if (this.waterRipples.length === 0) return;
+    ctx.save();
+    for (const r of this.waterRipples) {
+      const t = r.life / r.maxLife;
+      const a = r.alpha * (1 - t);
+      ctx.strokeStyle = `rgba(224, 242, 254, ${Math.max(0, a)})`;
+      ctx.lineWidth = 1.6 - t * 0.8;
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.radius, r.radius * 0.56, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private renderMarineLife(ctx: CanvasRenderingContext2D) {
+    ctx.save();
+    for (const f of this.marineFish) {
+      if (this.getWaterDepth(f.x, f.y) <= 0.06) continue;
+      const ang = Math.atan2(f.vy, f.vx);
+      const wiggle = Math.sin(f.phase) * 0.35;
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, f.size, f.size * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-f.size * 0.75, 0);
+      ctx.lineTo(-f.size * 1.45, -f.size * 0.45 + wiggle * 3);
+      ctx.lineTo(-f.size * 1.45, f.size * 0.45 + wiggle * 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private renderTideFinds(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.003;
+    for (const tf of this.tideFinds) {
+      if (!this.isWithinUnlockedBounds(tf.x, tf.y)) continue;
+      const bob = Math.sin(t + tf.bobOffset) * 2.2;
+      const glint = 0.45 + Math.sin(t * 2 + tf.bobOffset) * 0.35;
+      ctx.save();
+      ctx.translate(tf.x, tf.y + bob);
+
+      // Subtle interactive glint halo
+      ctx.strokeStyle = `rgba(253, 230, 138, ${glint * 0.65})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, 14, 9, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (tf.kind === 'CONCH') {
+        ctx.fillStyle = '#F5E6C8';
+        ctx.strokeStyle = '#9A7B56';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(-2, 0, 9, 6, -0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(5, -3);
+        ctx.lineTo(12, 0);
+        ctx.lineTo(5, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (tf.kind === 'STARFISH') {
+        ctx.fillStyle = '#FB7185';
+        ctx.strokeStyle = '#9F1239';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 10 : 4.2;
+          const a = (i / 10) * Math.PI * 2 - Math.PI * 0.5;
+          const px = Math.cos(a) * r;
+          const py = Math.sin(a) * r * 0.82;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (tf.kind === 'DRIFTWOOD') {
+        ctx.rotate(-0.22);
+        ctx.fillStyle = '#8C6A4A';
+        ctx.strokeStyle = '#4A3422';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(-12, -3.5, 24, 7, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#4ADE80';
+        ctx.beginPath();
+        ctx.arc(6, -3, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // PEARL_OYSTER
+        ctx.fillStyle = '#CBD5E1';
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 10, 7, 0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FDF2F8';
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderSandTapRipples(ctx: CanvasRenderingContext2D) {
+    if (this.sandTapRipples.length === 0) return;
+    ctx.save();
+    for (const sr of this.sandTapRipples) {
+      const p = sr.life / sr.maxLife;
+      const r = 6 + p * 28;
+      ctx.globalAlpha = Math.max(0, 1 - p);
+      ctx.strokeStyle = sr.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(sr.x, sr.y, r, r * 0.62, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private renderDecorItems(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.0022;
+    for (const d of this.decorItems) {
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      const pulseBounce = d.pulseTimer && d.pulseTimer > 0 ? Math.sin(d.pulseTimer * 18) * 0.12 : 0;
+      if (pulseBounce !== 0) {
+        ctx.scale(1 + pulseBounce, 1 - pulseBounce * 0.6);
+      }
+      const inWater = this.getWaterDepth(d.x, d.y) > 0;
+      const sway =
+        Math.sin(t + d.swayOffset) * (inWater ? 4.2 : 1.6) +
+        (d.pulseTimer && d.pulseTimer > 0 ? Math.sin(d.pulseTimer * 28) * 5 : 0);
+
+      ctx.fillStyle = inWater ? 'rgba(10, 42, 48, 0.34)' : 'rgba(20, 16, 12, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(2, 7, 18, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (d.kind === 'CORAL') {
+        const pal =
+          d.variant === 0
+            ? { main: '#E06D53', hi: '#F4A261', stroke: '#9B3D2C' }
+            : d.variant === 1
+            ? { main: '#D977A8', hi: '#F9A8D4', stroke: '#83335A' }
+            : { main: '#F59E0B', hi: '#FDE68A', stroke: '#92400E' };
+
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = pal.stroke;
+        ctx.lineWidth = 5;
+        for (let b = -1; b <= 1; b++) {
+          ctx.beginPath();
+          ctx.moveTo(b * 3, 5);
+          ctx.quadraticCurveTo(b * 9 + sway * 0.5, -8, b * 14 + sway, -18 + Math.abs(b) * 3);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = pal.main;
+        ctx.lineWidth = 3.6;
+        for (let b = -1; b <= 1; b++) {
+          ctx.beginPath();
+          ctx.moveTo(b * 3, 5);
+          ctx.quadraticCurveTo(b * 9 + sway * 0.5, -8, b * 14 + sway, -18 + Math.abs(b) * 3);
+          ctx.stroke();
+
+          ctx.fillStyle = pal.hi;
+          ctx.beginPath();
+          ctx.arc(b * 14 + sway, -18 + Math.abs(b) * 3, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (d.kind === 'DECOR_ROCK') {
+        ctx.fillStyle = '#6B7280';
+        ctx.beginPath();
+        ctx.ellipse(-4, 2, 16, 11, -0.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#374151';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.fillStyle = '#9CA3AF';
+        ctx.beginPath();
+        ctx.ellipse(6, -1, 10, 7.5, 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#4D7C5D';
+        ctx.beginPath();
+        ctx.ellipse(-7, -3, 6.5, 3.5, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#F3F4F6';
+        ctx.beginPath();
+        ctx.arc(3, 1, 1.8, 0, Math.PI * 2);
+        ctx.arc(8, -2, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const blades = [-10, -4, 2, 8];
+        ctx.lineCap = 'round';
+        for (let i = 0; i < blades.length; i++) {
+          const bx = blades[i];
+          const h = 18 + (i % 2) * 7;
+          ctx.strokeStyle = i % 2 === 0 ? '#2D8A68' : '#52B788';
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.moveTo(bx, 6);
+          ctx.quadraticCurveTo(bx + sway * 0.6, -h * 0.45, bx + sway * 1.25 + (i - 1.5) * 2.5, -h);
+          ctx.stroke();
+        }
+      }
+
+      if (inWater) {
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.35)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(0, 5, 19 + Math.sin(t + d.swayOffset) * 2, 9.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private renderHiddenClues(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.003;
+    for (const h of this.hiddenSpots) {
+      if (h.revealed || !this.isWithinUnlockedBounds(h.x, h.y) || this.isSubmerged(h.x, h.y)) continue;
+      ctx.save();
+      if (h.clueType === 'GLINT') {
+        const pulse = 0.45 + 0.45 * Math.sin(t * 1.6 + h.x);
+        ctx.fillStyle = `rgba(255, 248, 220, ${pulse})`;
+        ctx.beginPath();
+        ctx.ellipse(h.x, h.y, 4.5, 2.5, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (h.clueType === 'BUBBLES') {
+        const r = 3 + ((t * 4 + h.y) % 5);
+        ctx.strokeStyle = 'rgba(147, 197, 253, 0.55)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(62, 47, 32, 0.34)';
+        ctx.beginPath();
+        ctx.ellipse(h.x, h.y, 7, 4.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderFootprints(ctx: CanvasRenderingContext2D) {
+    if (this.footprints.length === 0) return;
+    ctx.save();
+    ctx.fillStyle = 'rgb(48, 34, 22)';
+    for (const f of this.footprints) {
+      ctx.globalAlpha = 0.3 * (1 - f.life / f.maxLife);
+      ctx.beginPath();
+      ctx.ellipse(f.x, f.y, f.size * 1.4, f.size * 0.8, f.angle, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private renderMold(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.001;
+    for (const m of this.moldPatches) {
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      const pulse = 1 + Math.sin(t * 1.5 + m.x) * 0.04;
+      ctx.scale(pulse, pulse);
+      const grad = ctx.createRadialGradient(0, 0, 1, 0, 0, m.radius);
+      grad.addColorStop(0, 'rgba(236, 252, 203, 0.85)');
+      grad.addColorStop(0.55, 'rgba(190, 214, 150, 0.55)');
+      grad.addColorStop(1, 'rgba(120, 140, 90, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, m.radius, m.radius * 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Fuzzy hyphae tufts
+      ctx.fillStyle = 'rgba(248, 250, 240, 0.75)';
+      const tufts = 4 + Math.floor(m.radius / 5);
+      for (let i = 0; i < tufts; i++) {
+        const a = i * 2.39 + m.x * 0.01;
+        const r = (i / tufts) * m.radius * 0.7;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * r, Math.sin(a) * r * 0.7, 1.6 + (i % 3) * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderRewardBottles(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.003;
+    for (const bt of this.rewardBottles) {
+      const bob = Math.sin(t + bt.bobOffset) * 2.5;
+      const fade = bt.age > 38 ? Math.max(0.2, (45 - bt.age) / 7) : 1;
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(bt.x, bt.y + bob);
+      ctx.strokeStyle = `rgba(253, 230, 138, ${0.4 + Math.sin(t * 2 + bt.bobOffset) * 0.3})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 4, 17, 8, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      if (bt.kind === 'PEARL_CHEST') {
+        ctx.fillStyle = '#92400E';
+        ctx.strokeStyle = '#451A03';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(-9, -5, 18, 11, 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#B45309';
+        ctx.beginPath();
+        ctx.roundRect(-9, -9, 18, 5, 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FDE68A';
+        ctx.fillRect(-1.5, -6, 3, 4);
+        ctx.fillStyle = '#FDF2F8';
+        ctx.beginPath();
+        ctx.arc(5, -9, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.rotate(0.5);
+        ctx.fillStyle = 'rgba(134, 239, 172, 0.75)';
+        ctx.strokeStyle = '#14532D';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.roundRect(-5, -6, 10, 13, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#A16207';
+        ctx.fillRect(-2.5, -10, 5, 4);
+        ctx.fillStyle = '#FEF9C3';
+        ctx.beginPath();
+        ctx.arc(-1.5, 0, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderPellets(ctx: CanvasRenderingContext2D) {
+    for (const p of this.pellets) {
+      ctx.fillStyle = p.tone > 0.5 ? `rgba(224, 204, 168, ${p.alpha})` : `rgba(176, 152, 118, ${p.alpha})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private renderBurrows(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.003;
+    for (const b of this.burrows) {
+      ctx.save();
+      const selected = this.selectedType === 'BURROW' && this.selectedId === b.id;
+      const style = BURROW_STYLE[b.species];
+
+      // Species-distinct excavated sand/mud mound base & shape
+      if (b.species === 'GHOST') {
+        // Asymmetric sand fan pushed out to the right/front like Ocypode dunes
+        ctx.fillStyle = style.moundFill;
+        ctx.beginPath();
+        ctx.moveTo(b.x - b.radius * 0.7, b.y);
+        ctx.quadraticCurveTo(b.x + b.radius * 0.4, b.y - b.radius * 0.9, b.x + b.radius * 1.9, b.y - b.radius * 0.2);
+        ctx.quadraticCurveTo(b.x + b.radius * 1.5, b.y + b.radius * 0.95, b.x - b.radius * 0.5, b.y + b.radius * 0.55);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = style.moundStroke;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      } else if (b.species === 'HERMIT') {
+        // Crescent shell-flecked sand berm behind entrance
+        ctx.fillStyle = style.moundFill;
+        ctx.beginPath();
+        ctx.ellipse(b.x - 2, b.y - 4, b.radius * 1.28, b.radius * 0.85, -0.2, Math.PI * 0.85, Math.PI * 2.15);
+        ctx.fill();
+        ctx.fillStyle = '#F7F1E5';
+        ctx.beginPath();
+        ctx.arc(b.x - b.radius * 0.65, b.y - b.radius * 0.55, 2.3, 0, Math.PI * 2);
+        ctx.arc(b.x + b.radius * 0.45, b.y - b.radius * 0.65, 2.0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (b.species === 'MANGROVE_TREE') {
+        // Irregular organic humus mound with olive leaf flecks
+        ctx.fillStyle = style.moundFill;
+        ctx.beginPath();
+        ctx.ellipse(b.x, b.y, b.radius * 1.25, b.radius * 0.88, 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#7C9B4B';
+        ctx.beginPath();
+        ctx.ellipse(b.x - 7, b.y - 5, 4.5, 2, 0.7, 0, Math.PI * 2);
+        ctx.ellipse(b.x + 8, b.y + 4, 4, 1.8, -0.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (b.species === 'BLUE_ESTUARY') {
+        // Broad slate-blue wet clay volcano cone
+        ctx.fillStyle = style.chimneyFill;
+        ctx.beginPath();
+        ctx.moveTo(b.x - b.radius * 1.35, b.y + b.radius * 0.45);
+        ctx.lineTo(b.x - b.radius * 0.82, b.y - b.chimneyHeight * 0.65);
+        ctx.lineTo(b.x + b.radius * 0.82, b.y - b.chimneyHeight * 0.65);
+        ctx.lineTo(b.x + b.radius * 1.35, b.y + b.radius * 0.45);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = style.moundStroke;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else if (b.species === 'LAND_RED' && b.chimneyHeight > 0) {
+        // Stacked dark reddish-brown mud chimney
+        ctx.fillStyle = style.chimneyFill;
+        ctx.beginPath();
+        ctx.ellipse(b.x, b.y + 2, b.radius * 1.22, b.radius * 0.82, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = style.moundFill;
+        ctx.beginPath();
+        ctx.ellipse(b.x, b.y - b.chimneyHeight * 0.4, b.radius * 0.92, b.radius * 0.68, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Fiddler crab neat golden sand collar
+        ctx.fillStyle = style.moundFill;
+        ctx.beginPath();
+        ctx.ellipse(b.x, b.y + 1, b.radius * 1.15, b.radius * 0.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (b.sealProgress > 0.5) {
+        const capY = b.chimneyHeight > 0 ? b.y - b.chimneyHeight * 0.35 : b.y;
+        ctx.fillStyle = b.kind === 'TRAPPED' ? '#D6BC8E' : style.moundFill;
+        ctx.beginPath();
+        ctx.ellipse(b.x, capY, b.radius * 0.95, b.radius * 0.68, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = b.kind === 'TRAPPED' ? '#78350F' : style.moundStroke;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        if (b.kind === 'TRAPPED') {
+          const jitter = Math.sin(t * 7 + b.x) * 1.4;
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.ellipse(b.x + jitter, capY, b.radius + 5, (b.radius + 5) * 0.72, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (b.kind === 'MOLT') {
+          const ringPulse = (Math.sin(t * 2 + b.y) + 1) * 0.5;
+          ctx.strokeStyle = `rgba(253, 230, 138, ${0.35 + ringPulse * 0.35})`;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.ellipse(b.x, capY, b.radius + 6, (b.radius + 6) * 0.72, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (b.kind === 'REST') {
+          const breath = Math.sin(t * 2.2 + b.x) * 2.5;
+          ctx.strokeStyle = 'rgba(247, 241, 229, 0.25)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.ellipse(b.x, capY, b.radius + 3 + breath, (b.radius + 3 + breath) * 0.7, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        const holeY = b.chimneyHeight > 0 ? b.y - b.chimneyHeight * 0.35 : b.y;
+        ctx.fillStyle = '#231A12';
+        ctx.beginPath();
+        ctx.ellipse(b.x, holeY, b.radius * 0.82, b.radius * 0.58, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = style.moundStroke;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        if (b.hasExuvia) {
+          ctx.fillStyle = '#F5EDE0';
+          ctx.beginPath();
+          ctx.ellipse(b.x + b.radius * 0.75, holeY - 3, 7, 5, 0.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#D97706';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      // Species-colored excavated pellets around the burrow
+      for (let p = 0; p < Math.min(b.pellets, 8); p++) {
+        const ang = (p / 8) * Math.PI * 2 + 0.4;
+        const distMult = b.species === 'GHOST' ? 1.15 : 1.0;
+        const px = b.x + Math.cos(ang) * (b.radius + 5) * distMult;
+        const py = b.y + Math.sin(ang) * (b.radius * 0.72 + 4);
+        ctx.fillStyle = style.pelletFill;
+        ctx.beginPath();
+        ctx.arc(px, py, b.species === 'BLUE_ESTUARY' ? 2.8 : 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (selected) {
+        ctx.strokeStyle = '#FDE68A';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(b.x, b.y, b.radius + 9, (b.radius + 9) * 0.75, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderFood(ctx: CanvasRenderingContext2D) {
+    const rotAge = this.getRotAge();
+    const t = performance.now() * 0.004;
+    for (const f of this.foodItems) {
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      if (f.age > rotAge) {
+        // Rotting leftovers: dark, with buzzing flies
+        ctx.fillStyle = '#44403C';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 8, 5, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#57534E';
+        ctx.beginPath();
+        ctx.arc(-3, -1, 2.5, 0, Math.PI * 2);
+        ctx.arc(3, 1, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1C1917';
+        for (let i = 0; i < 2; i++) {
+          const a = t * (2 + i) + i * 3 + f.x;
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * 9, -6 + Math.sin(a * 1.7) * 4, 1.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+        continue;
+      }
+      if (f.byPlayer) {
+        ctx.strokeStyle = 'rgba(253, 230, 138, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(0, 0, 11, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (f.kind === 'DETRITUS') {
+        ctx.fillStyle = '#4D7C0F';
+        for (let i = 0; i < 4; i++) {
+          ctx.beginPath();
+          ctx.arc((i - 1.5) * 3.5, Math.sin(i * 2) * 3, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (f.kind === 'MANGROVE_LEAF') {
+        ctx.rotate(0.4);
+        ctx.fillStyle = '#658C3B';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 10, 4.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#3F6212';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(-8, 0);
+        ctx.lineTo(8, 0);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#F5F5F4';
+        ctx.beginPath();
+        ctx.moveTo(-6, 3);
+        ctx.lineTo(0, -6);
+        ctx.lineTo(7, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#D6D3D1';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderCourtshipFloor(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.004;
+    for (const c of this.crabs) {
+      if (c.behavior !== 'COURTING' || c.courtshipRole !== 'LEAD' || !c.courtshipPartnerId) continue;
+      const partner = this.crabs.find((other) => other.id === c.courtshipPartnerId);
+      if (!partner || partner.behavior !== 'COURTING') continue;
+
+      const avgHappy = (c.happiness + partner.happiness) * 0.5;
+      const avgHealth = (c.health + partner.health) * 0.5;
+      const isComplex = avgHappy >= 76 && avgHealth >= 80;
+
+      const ox = c.courtshipOriginX;
+      const oy = c.courtshipOriginY;
+      const pulse = (Math.sin(t * (isComplex ? 1.8 : 1.2)) + 1) * 0.5;
+      const ringR = 30 + pulse * 10;
+
+      ctx.save();
+      // Pulsing sand-acoustics floor ring
+      ctx.strokeStyle = isComplex
+        ? `rgba(253, 164, 175, ${0.42 + pulse * 0.25})`
+        : `rgba(253, 230, 138, ${0.35 + pulse * 0.22})`;
+      ctx.lineWidth = isComplex ? 2.1 : 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.ellipse(ox, oy + 4, ringR, ringR * 0.62, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (isComplex) {
+        ctx.strokeStyle = `rgba(253, 230, 138, ${0.34 + (1 - pulse) * 0.2})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(ox, oy + 4, ringR + 11, (ringR + 11) * 0.62, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Delicate arc linking the two dancers
+      ctx.strokeStyle = isComplex ? 'rgba(253, 164, 175, 0.5)' : 'rgba(253, 230, 138, 0.42)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(c.x, c.y);
+      ctx.quadraticCurveTo(ox, oy - 16 - pulse * 6, partner.x, partner.y);
+      ctx.stroke();
+
+      // Tiny stylized coral-rose courtship emblem floating above midpoint
+      const hx = (c.x + partner.x) * 0.5;
+      const hy = (c.y + partner.y) * 0.5 - 26 - Math.sin(t * 1.4) * 4;
+      ctx.fillStyle = isComplex ? '#FDA4AF' : '#FDE68A';
+      ctx.beginPath();
+      ctx.arc(hx - 2.6, hy, 2.8, 0, Math.PI * 2);
+      ctx.arc(hx + 2.6, hy, 2.8, 0, Math.PI * 2);
+      ctx.moveTo(hx - 5.2, hy + 0.8);
+      ctx.lineTo(hx, hy + 6.4);
+      ctx.lineTo(hx + 5.2, hy + 0.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private renderCrab(ctx: CanvasRenderingContext2D, c: Crab) {
+    ctx.save();
+    const isCourting = c.behavior === 'COURTING';
+    const danceHop = isCourting ? -Math.abs(Math.sin(c.wavePhase * 0.85)) * 4.5 : 0;
+    const danceTilt = isCourting ? Math.sin(c.wavePhase * 0.5) * 0.16 : 0;
+    const bowScaleY =
+      isCourting && c.courtshipProgress >= 0.72
+        ? 1 - Math.abs(Math.sin(((c.courtshipProgress - 0.72) / 0.28) * Math.PI * 3)) * 0.18
+        : 1;
+
+    const bobOffset =
+      c.waterDepth > 0
+        ? Math.sin(performance.now() * 0.0055 + c.legPhase * 0.25) * (2.5 + c.waterDepth * 3.5)
+        : 0;
+    const napBreath = c.behavior === 'NAPPING' ? Math.sin(performance.now() * 0.003 + c.patternSeed * 9) * 0.03 : 0;
+    const sc =
+      stageScale(c.stage) *
+      c.sizeVar *
+      (c.species === 'BLUE_ESTUARY'
+        ? 1.16
+        : c.species === 'GHOST'
+        ? 0.94
+        : c.species === 'COCONUT'
+        ? 1.42
+        : c.species === 'DECORATOR'
+        ? 1.05
+        : 1);
+    const lift = c.z;
+
+    // Ground-level decorations: selection ring, courtship ring and contact shadow
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    const shadowShrink = 1 / (1 + lift * 0.03);
+    ctx.fillStyle = c.waterDepth > 0 ? 'rgba(10, 35, 42, 0.28)' : `rgba(20, 15, 10, ${0.25 * shadowShrink})`;
+    ctx.beginPath();
+    ctx.ellipse(0, 7 * sc, 15 * sc * shadowShrink, 8 * sc * shadowShrink, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (this.selectedType === 'CRAB' && this.selectedId === c.id) {
+      ctx.strokeStyle = '#FDE68A';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, 3, 24 * sc, 17 * sc, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (isCourting) {
+      ctx.strokeStyle = 'rgba(253, 164, 175, 0.72)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(0, 3, 21 * sc, 13 * sc, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (c.behavior === 'SPARRING') {
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.6)';
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 3, 20 * sc, 13 * sc, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+
+    ctx.translate(c.x, c.y + bobOffset + danceHop - lift);
+    ctx.save();
+    ctx.rotate(c.heading + danceTilt);
+    ctx.scale(sc * (1 + napBreath), sc * bowScaleY * (1 - napBreath));
+    if (c.behavior === 'NAPPING') ctx.globalAlpha = 0.92;
+
+    const isSoft = c.softShellTimer > 0;
+    const flash = c.hitFlash > 0;
+
+    switch (c.species) {
+      case 'HERMIT':
+        this.drawHermitCrab(ctx, c, isSoft, flash);
+        break;
+      case 'FIDDLER':
+        this.drawFiddlerCrab(ctx, c, isSoft, flash);
+        break;
+      case 'LAND_RED':
+        this.drawLandRedCrab(ctx, c, isSoft, flash);
+        break;
+      case 'GHOST':
+        this.drawGhostCrab(ctx, c, isSoft, flash);
+        break;
+      case 'MANGROVE_TREE':
+        this.drawMangroveCrab(ctx, c, isSoft, flash);
+        break;
+      case 'BLUE_ESTUARY':
+        this.drawBlueEstuaryCrab(ctx, c, isSoft, flash);
+        break;
+      case 'DECORATOR':
+        this.drawDecoratorCrab(ctx, c, isSoft, flash);
+        break;
+      case 'COCONUT':
+        this.drawCoconutCrab(ctx, c, isSoft, flash);
+        break;
+    }
+
+    // Individual markings & shade so every crab looks a little different
+    if (!flash && c.species !== 'HERMIT') {
+      const tintAlpha = Math.abs(c.tint) * 0.16;
+      ctx.fillStyle = c.tint > 0 ? `rgba(255, 244, 225, ${tintAlpha})` : `rgba(20, 10, 5, ${tintAlpha})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 10.5, 7.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      const spots = 1 + Math.floor(c.patternSeed * 3);
+      ctx.fillStyle = 'rgba(30, 18, 10, 0.22)';
+      for (let s = 0; s < spots; s++) {
+        const a = c.patternSeed * 20 + s * 2.1;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 5, Math.sin(a) * 3.2 - 1, 1.1 + ((c.patternSeed * 7 + s) % 1) * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (c.evolutionBranch !== 'NONE' && c.evolutionTier > 0) {
+      this.drawCrabEvolutionVisuals(ctx, c);
+    }
+
+    // Underwater refraction & surface meniscus when crab is wading
+    if (c.waterDepth > 0) {
+      ctx.fillStyle = `rgba(36, 132, 146, ${0.22 + c.waterDepth * 0.24})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 3, 18, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, 18.5, 9.5, 0, 0.15, Math.PI - 0.15);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Screen-aligned overlays above the crab (not rotated with the body)
+    const topY = -20 * sc - 4;
+    if (c.emote) {
+      this.drawEmote(ctx, c.emote, 0, topY - 8, c.emoteTimer);
+    } else if (c.hunger < 25 || c.hydration < 25) {
+      ctx.fillStyle = '#EF4444';
+      ctx.beginPath();
+      ctx.arc(0, topY, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (c.growthProgress >= 0.96 && (nextStage(c.stage) !== null || c.evolutionTier < 2)) {
+      ctx.fillStyle = '#FDE68A';
+      ctx.beginPath();
+      ctx.arc(0, topY, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const showTag =
+      c.isFavorite ||
+      c.behavior === 'CARRIED' ||
+      (this.selectedType === 'CRAB' && this.selectedId === c.id) ||
+      (this.pointerInside && this.activeTool === 'OBSERVE' && dist(this.pointerX, this.pointerY, c.x, c.y) < 30);
+    if (showTag) {
+      ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      const label = `${c.isFavorite ? '★ ' : ''}${c.name}`;
+      const w = ctx.measureText(label).width + 12;
+      const ty = 18 * sc + 8;
+      ctx.fillStyle = 'rgba(11, 32, 37, 0.78)';
+      ctx.beginPath();
+      ctx.roundRect(-w / 2, ty - 10, w, 15, 5);
+      ctx.fill();
+      ctx.fillStyle = c.isFavorite ? '#FDE68A' : '#F7F1E5';
+      ctx.fillText(label, 0, ty + 1);
+      // Bond hearts beneath the name
+      const hearts = getBondTierIndex(c.bond);
+      for (let h = 0; h < 4; h++) {
+        ctx.fillStyle = h < hearts ? '#FDA4AF' : 'rgba(253, 164, 175, 0.22)';
+        this.drawHeartShape(ctx, (h - 1.5) * 8, ty + 11, 2.6);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawHeartShape(ctx: CanvasRenderingContext2D, x: number, y: number, s: number) {
+    ctx.beginPath();
+    ctx.moveTo(x, y + s * 1.1);
+    ctx.bezierCurveTo(x - s * 1.8, y - s * 0.2, x - s * 0.9, y - s * 1.6, x, y - s * 0.5);
+    ctx.bezierCurveTo(x + s * 0.9, y - s * 1.6, x + s * 1.8, y - s * 0.2, x, y + s * 1.1);
+    ctx.fill();
+  }
+
+  private drawEmote(ctx: CanvasRenderingContext2D, kind: EmoteKind, x: number, y: number, timer: number) {
+    const alpha = Math.min(1, timer * 2.5);
+    const bob = Math.sin(performance.now() * 0.008) * 1.5;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y + bob);
+    ctx.fillStyle = 'rgba(11, 32, 37, 0.82)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-3, 7);
+    ctx.lineTo(0, 11);
+    ctx.lineTo(3, 7);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    switch (kind) {
+      case 'HEART':
+        ctx.fillStyle = '#FB7185';
+        this.drawHeartShape(ctx, 0, 0.5, 3.6);
+        break;
+      case 'ZZZ':
+        ctx.fillStyle = '#C4B5FD';
+        ctx.font = '700 9px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText('z', -2.5, 1.5);
+        ctx.font = '700 7px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText('z', 2.8, -2.5);
+        break;
+      case 'ALERT':
+        ctx.fillStyle = '#FDE68A';
+        ctx.font = '800 12px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText('!', 0, 1);
+        break;
+      case 'THIRST':
+        ctx.fillStyle = '#60A5FA';
+        ctx.beginPath();
+        ctx.moveTo(0, -5);
+        ctx.quadraticCurveTo(4.5, 1, 0, 4.5);
+        ctx.quadraticCurveTo(-4.5, 1, 0, -5);
+        ctx.fill();
+        break;
+      case 'HUNGRY':
+        ctx.fillStyle = '#A3E635';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 5, 2.6, -0.6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'NOTE':
+        ctx.fillStyle = '#FDE68A';
+        ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText('♪', 0, 1);
+        break;
+      case 'ANGRY':
+        ctx.strokeStyle = '#F87171';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-4, -4);
+        ctx.lineTo(-1, -1);
+        ctx.moveTo(4, -4);
+        ctx.lineTo(1, -1);
+        ctx.moveTo(-4, 4);
+        ctx.lineTo(-1, 1);
+        ctx.moveTo(4, 4);
+        ctx.lineTo(1, 1);
+        ctx.stroke();
+        break;
+      case 'STAR':
+        ctx.fillStyle = '#FDE68A';
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 5 : 2.2;
+          const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        break;
+      case 'SAD':
+        ctx.fillStyle = '#93C5FD';
+        ctx.beginPath();
+        ctx.arc(-2.5, -1.5, 1.2, 0, Math.PI * 2);
+        ctx.arc(2.5, -1.5, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#93C5FD';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(0, 4, 3, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+        break;
+    }
+    ctx.restore();
+  }
+
+  private drawDecoratorCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#BFD8D2' : '#3F6B62';
+    const shellCol = flash ? '#FFFFFF' : isSoft ? '#D3E8E3' : '#567D73';
+    // Long spindly spider-crab legs
+    ctx.strokeStyle = legCol;
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    for (let side = -1; side <= 1; side += 2) {
+      for (let leg = 0; leg < 4; leg++) {
+        const swing = Math.sin(c.legPhase + leg * 1.4 + (side > 0 ? Math.PI : 0)) * 3.6;
+        const by = -5 + leg * 3.4;
+        ctx.beginPath();
+        ctx.moveTo(side * 7, by);
+        ctx.lineTo(side * (18 + leg), by - 6 + swing * 0.4);
+        ctx.lineTo(side * (24 + leg * 0.5), by + 6 + swing);
+        ctx.stroke();
+      }
+    }
+    // Pear-shaped carapace with a pointed rostrum
+    ctx.fillStyle = shellCol;
+    ctx.beginPath();
+    ctx.moveTo(0, -14);
+    ctx.quadraticCurveTo(11, -8, 9, 3);
+    ctx.quadraticCurveTo(6, 9, 0, 9);
+    ctx.quadraticCurveTo(-6, 9, -9, 3);
+    ctx.quadraticCurveTo(-11, -8, 0, -14);
+    ctx.fill();
+    ctx.strokeStyle = '#28453E';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    // Hooked setae texture
+    ctx.strokeStyle = 'rgba(40, 69, 62, 0.45)';
+    ctx.lineWidth = 0.9;
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.05 + c.patternSeed;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 5, Math.sin(a) * 4);
+      ctx.lineTo(Math.cos(a) * 7, Math.sin(a) * 5.5 - 1);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.arc(-3.5, -11, 1.5, 0, Math.PI * 2);
+    ctx.arc(3.5, -11, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    // Slender claws
+    for (const side of [-1, 1]) {
+      const liftC = c.behavior === 'COURTING' || c.behavior === 'SPARRING' ? Math.sin(c.wavePhase + (side > 0 ? 0 : Math.PI)) * 3 - 3 : 0;
+      ctx.strokeStyle = legCol;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(side * 6, -9);
+      ctx.lineTo(side * 11, -15 + liftC);
+      ctx.stroke();
+      ctx.fillStyle = '#88B8AC';
+      ctx.beginPath();
+      ctx.ellipse(side * 12, -16 + liftC, 2.4, 1.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Living camouflage stitched onto the back
+    const decorCols = ['#E06D53', '#52B788', '#D977A8', '#2D8A68', '#F59E0B'];
+    for (let i = 0; i < c.decorLoad; i++) {
+      const a = c.patternSeed * 6 + i * 1.3;
+      const px = Math.cos(a) * 4.5;
+      const py = Math.sin(a) * 4 - 2;
+      ctx.fillStyle = decorCols[i % decorCols.length];
+      if (i % 2 === 0) {
+        ctx.beginPath();
+        ctx.arc(px, py, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = decorCols[i % decorCols.length];
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(px, py + 2);
+        ctx.quadraticCurveTo(px + 2, py - 2, px + 1, py - 5);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private drawCoconutCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#D8C2E8' : '#6B3F7A';
+    const shellCol = flash ? '#FFFFFF' : isSoft ? '#E4D4F0' : '#7E4A8E';
+    const clawCol = flash ? '#FFFFFF' : isSoft ? '#EDE0F5' : '#A35FB5';
+    // Thick, segmented walking legs
+    ctx.strokeStyle = legCol;
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    for (let side = -1; side <= 1; side += 2) {
+      for (let leg = 0; leg < 3; leg++) {
+        const swing = Math.sin(c.legPhase + leg * 1.6 + (side > 0 ? Math.PI : 0)) * 2.6;
+        const by = -3 + leg * 4.5;
+        ctx.beginPath();
+        ctx.moveTo(side * 8, by);
+        ctx.lineTo(side * 16, by - 2 + swing * 0.5);
+        ctx.lineTo(side * 20, by + 6 + swing);
+        ctx.stroke();
+      }
+    }
+    // Calcified abdomen tucked behind
+    ctx.fillStyle = flash ? '#FFFFFF' : '#5B3566';
+    ctx.beginPath();
+    ctx.ellipse(0, 10, 7.5, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Broad carapace with grooves
+    ctx.fillStyle = shellCol;
+    ctx.beginPath();
+    ctx.ellipse(0, -1, 11, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#3B1F45';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(59, 31, 69, 0.4)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-6, -3);
+    ctx.quadraticCurveTo(0, 1, 6, -3);
+    ctx.moveTo(-5, 3);
+    ctx.quadraticCurveTo(0, 6, 5, 3);
+    ctx.stroke();
+    // Long antennae
+    ctx.strokeStyle = '#C084FC';
+    ctx.lineWidth = 1;
+    const antWave = Math.sin(performance.now() * 0.004 + c.patternSeed * 8) * 2;
+    ctx.beginPath();
+    ctx.moveTo(-2, -10);
+    ctx.quadraticCurveTo(-8, -20, -12 + antWave, -26);
+    ctx.moveTo(2, -10);
+    ctx.quadraticCurveTo(8, -20, 12 - antWave, -26);
+    ctx.stroke();
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.arc(-3.5, -10, 1.8, 0, Math.PI * 2);
+    ctx.arc(3.5, -10, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    // Massive asymmetric crushing claws
+    for (const side of [-1, 1]) {
+      const big = side < 0;
+      const liftC = c.behavior === 'COURTING' || c.behavior === 'SPARRING' ? Math.sin(c.wavePhase + (side > 0 ? 0 : Math.PI)) * 3 - 3 : 0;
+      ctx.fillStyle = clawCol;
+      ctx.beginPath();
+      ctx.ellipse(side * 11, -11 + liftC, big ? 6.5 : 5, big ? 5 : 3.8, side * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#3B1F45';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+  }
+
+  private drawCrabEvolutionVisuals(ctx: CanvasRenderingContext2D, c: Crab) {
+    const pulse = 0.72 + Math.sin(performance.now() * 0.006 + c.legPhase) * 0.28;
+    ctx.save();
+
+    if (c.evolutionBranch === 'ARMORED') {
+      // Pearlescent carapace rim & dorsal shield plates
+      ctx.strokeStyle = '#FDE68A';
+      ctx.lineWidth = c.evolutionTier >= 2 ? 2.1 : 1.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 12.5, 9, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.42)';
+      ctx.beginPath();
+      ctx.moveTo(-6, -4);
+      ctx.lineTo(0, -8);
+      ctx.lineTo(6, -4);
+      ctx.lineTo(4, 3);
+      ctx.lineTo(-4, 3);
+      ctx.closePath();
+      ctx.fill();
+
+      if (c.evolutionTier >= 2) {
+        // Lateral chitin spikes + armored crest
+        ctx.fillStyle = '#FBBF24';
+        for (const side of [-1, 1]) {
+          for (let s = 0; s < 3; s++) {
+            const sy = -4 + s * 4;
+            ctx.beginPath();
+            ctx.moveTo(side * 12, sy - 1.5);
+            ctx.lineTo(side * 17.5, sy);
+            ctx.lineTo(side * 12, sy + 1.5);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      }
+    } else if (c.evolutionBranch === 'AMPHIBIOUS') {
+      // Iridescent cyan gill vents & rings
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.85 * pulse})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-5, -1, 3.8, 0, Math.PI * 2);
+      ctx.arc(5, -1, 3.8, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (c.evolutionTier >= 2) {
+        // Luminous aqua aura & golden eyestalk tips
+        ctx.strokeStyle = `rgba(34, 211, 238, ${0.55 * pulse})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 20, 13.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FDE68A';
+        ctx.beginPath();
+        ctx.arc(-5, -13, 1.8, 0, Math.PI * 2);
+        ctx.arc(5, -13, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (c.evolutionBranch === 'AGILE') {
+      // Emerald dorsal chevrons
+      ctx.strokeStyle = '#4ADE80';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-6, -2);
+      ctx.lineTo(0, -6);
+      ctx.lineTo(6, -2);
+      ctx.moveTo(-5, 3);
+      ctx.lineTo(0, -1);
+      ctx.lineTo(5, 3);
+      ctx.stroke();
+
+      if (c.evolutionTier >= 2) {
+        // Bioluminescent emerald aura + jade spots
+        ctx.fillStyle = `rgba(52, 211, 153, ${0.95 * pulse})`;
+        ctx.beginPath();
+        ctx.arc(-6, 1, 2, 0, Math.PI * 2);
+        ctx.arc(6, 1, 2, 0, Math.PI * 2);
+        ctx.arc(0, -5, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.48 * pulse})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 19.5, 13, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawWalkingLegs(ctx: CanvasRenderingContext2D, c: Crab, color: string) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    for (let side = -1; side <= 1; side += 2) {
+      for (let leg = 0; leg < 4; leg++) {
+        const swing = Math.sin(c.legPhase + leg * 1.4 + (side > 0 ? Math.PI : 0)) * 3.2;
+        const bx = side * 9;
+        const by = -4 + leg * 3.2;
+        const mx = side * (16 + leg * 0.6);
+        const my = by - 2 + swing * 0.4;
+        const tx = side * (19 + (leg === 1 || leg === 2 ? 2 : 0));
+        const ty = by + 5 + swing;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(mx, my);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private drawFiddlerCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#E7C8B5' : '#9E472A';
+    const shellCol = flash ? '#FFFFFF' : isSoft ? '#F3D8C7' : '#C87A53';
+    const clawCol = flash ? '#FFFFFF' : isSoft ? '#F9DFCE' : '#E05A36';
+
+    this.drawWalkingLegs(ctx, c, legCol);
+    ctx.fillStyle = shellCol;
+    ctx.beginPath();
+    ctx.moveTo(-11, -7);
+    ctx.lineTo(11, -7);
+    ctx.lineTo(8, 6);
+    ctx.lineTo(-8, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#5C2C18';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#3B1E12';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-4, -7);
+    ctx.lineTo(-5, -13);
+    ctx.moveTo(4, -7);
+    ctx.lineTo(5, -13);
+    ctx.stroke();
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.arc(-5, -13.5, 1.8, 0, Math.PI * 2);
+    ctx.arc(5, -13.5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    const isDancing = c.behavior === 'WAVING' || c.behavior === 'COURTING';
+    const leftClawLift = c.behavior === 'COURTING' ? Math.sin(c.wavePhase + Math.PI) * 4 - 4 : 0;
+    ctx.fillStyle = clawCol;
+    ctx.beginPath();
+    ctx.ellipse(-12, -2 + leftClawLift, 4, 2.8, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    const waveOffset = isDancing ? Math.sin(c.wavePhase) * 6 - 5 : 0;
+    ctx.save();
+    ctx.translate(12, -3 + waveOffset);
+    if (c.sex === 'M') {
+      ctx.rotate(isDancing ? Math.sin(c.wavePhase) * 0.35 - 0.25 : -0.1);
+      ctx.fillStyle = clawCol;
+      ctx.beginPath();
+      ctx.ellipse(6, 0, 10.5, 6.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#7C2D12';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(16, -2);
+      ctx.stroke();
+    } else {
+      ctx.rotate(c.behavior === 'COURTING' ? Math.sin(c.wavePhase) * 0.28 : 0);
+      ctx.fillStyle = clawCol;
+      ctx.beginPath();
+      ctx.ellipse(2, 1, 4.2, 2.8, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawLandRedCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#E5B2A8' : '#7F1D1D';
+    const shellCol = flash ? '#FFFFFF' : isSoft ? '#F2C6BD' : '#A83232';
+    const clawCol = flash ? '#FFFFFF' : isSoft ? '#F6D5CE' : '#C2410C';
+
+    this.drawWalkingLegs(ctx, c, legCol);
+    ctx.fillStyle = shellCol;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13.5, 10.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#450A0A';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(69, 10, 10, 0.38)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, -1, 5, 0.2, Math.PI - 0.2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.arc(-5, -10, 2, 0, Math.PI * 2);
+    ctx.arc(5, -10, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const side of [-1, 1]) {
+      const lift = c.behavior === 'COURTING' ? Math.sin(c.wavePhase + (side > 0 ? 0 : Math.PI)) * 4.5 - 4.5 : 0;
+      ctx.fillStyle = clawCol;
+      ctx.beginPath();
+      ctx.ellipse(side * 14, -5 + lift, 5.5, 4, side * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#450A0A';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+  }
+
+  private drawHermitCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#F0CEB6' : '#C25934';
+    this.drawWalkingLegs(ctx, c, legCol);
+
+    ctx.save();
+    ctx.translate(-1, 1 + (1 - c.shellFit) * 3);
+    const shellScale = 0.72 + 0.28 * c.shellFit;
+    ctx.scale(shellScale, shellScale);
+    const shellHue = c.tint > 0.3 ? '#EBDCC0' : c.tint < -0.3 ? '#D8C3A0' : '#E5D3B3';
+    ctx.fillStyle = flash ? '#FFFFFF' : shellHue;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 12.5, 10, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#785A3C';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#8C6D4B';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(-3, -1, 5.5, 0, Math.PI * 1.4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-6, -2, 2.5, 0, Math.PI * 1.6);
+    ctx.stroke();
+    ctx.restore();
+
+    const hermitBob = c.behavior === 'COURTING' ? Math.sin(c.wavePhase) * 2.5 - 2 : 0;
+    ctx.fillStyle = legCol;
+    ctx.beginPath();
+    ctx.ellipse(4, -7 + hermitBob, 5, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.arc(2, -10 + hermitBob * 0.5, 1.6, 0, Math.PI * 2);
+    ctx.arc(6, -10 + hermitBob * 0.5, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private drawGhostCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#F5EFE2' : '#D6C4A3';
+    const shellCol = flash ? '#FFFFFF' : isSoft ? '#FAF6EE' : '#EFE2C8';
+    this.drawWalkingLegs(ctx, c, legCol);
+
+    // Square-ish pale sand carapace
+    ctx.fillStyle = shellCol;
+    ctx.beginPath();
+    ctx.roundRect(-10, -8, 20, 15, 4);
+    ctx.fill();
+    ctx.strokeStyle = '#8C7A5B';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Tall clubbed dark eyestalks characteristic of Ocypode
+    ctx.strokeStyle = '#6E5E44';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-4, -8);
+    ctx.lineTo(-5, -16);
+    ctx.moveTo(4, -8);
+    ctx.lineTo(5, -16);
+    ctx.stroke();
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.ellipse(-5, -16, 2.2, 3, 0, 0, Math.PI * 2);
+    ctx.ellipse(5, -16, 2.2, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const side of [-1, 1]) {
+      const lift = c.behavior === 'COURTING' ? Math.sin(c.wavePhase + (side > 0 ? 0 : Math.PI)) * 4 - 4 : 0;
+      ctx.fillStyle = '#E5D3B3';
+      ctx.beginPath();
+      ctx.ellipse(side * 12.5, -4 + lift, 4.8, 3.2, side * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private drawMangroveCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#B8D4B8' : '#3B5E42';
+    const shellCol = flash ? '#FFFFFF' : isSoft ? '#CDE4CE' : '#4E8A5B';
+    this.drawWalkingLegs(ctx, c, legCol);
+
+    ctx.fillStyle = shellCol;
+    ctx.beginPath();
+    ctx.moveTo(-11, -7);
+    ctx.lineTo(11, -7);
+    ctx.lineTo(9, 7);
+    ctx.lineTo(-9, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#1E3A24';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Bark-like mottling
+    ctx.fillStyle = 'rgba(30, 58, 36, 0.35)';
+    ctx.beginPath();
+    ctx.arc(-4, -1, 2.5, 0, Math.PI * 2);
+    ctx.arc(4, 1, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.arc(-5, -9, 1.9, 0, Math.PI * 2);
+    ctx.arc(5, -9, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const side of [-1, 1]) {
+      const lift = c.behavior === 'COURTING' ? Math.sin(c.wavePhase + (side > 0 ? 0 : Math.PI)) * 4 - 4 : 0;
+      ctx.fillStyle = '#6FA678';
+      ctx.beginPath();
+      ctx.ellipse(side * 12.5, -4 + lift, 4.5, 3.2, side * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private drawBlueEstuaryCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
+    const legCol = flash ? '#FFFFFF' : isSoft ? '#B8CEE0' : '#355A7A';
+    const shellCol = flash ? '#FFFFFF' : isSoft ? '#CFE0EE' : '#4F7FA8';
+    const clawCol = flash ? '#FFFFFF' : isSoft ? '#DCE8F2' : '#73A2C9';
+    this.drawWalkingLegs(ctx, c, legCol);
+
+    ctx.fillStyle = shellCol;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 14.5, 11.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#1E3A52';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = '#1C1917';
+    ctx.beginPath();
+    ctx.arc(-5, -11, 2.1, 0, Math.PI * 2);
+    ctx.arc(5, -11, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    const leftLift = c.behavior === 'COURTING' ? Math.sin(c.wavePhase + Math.PI) * 4 - 3.5 : 0;
+    const rightLift = c.behavior === 'COURTING' ? Math.sin(c.wavePhase) * 5.5 - 5 : 0;
+
+    // One large crusher claw + one smaller claw
+    ctx.fillStyle = clawCol;
+    ctx.beginPath();
+    ctx.ellipse(-13, -4 + leftLift, 5, 3.6, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(15, -4 + rightLift, 8, 5, 0.2 - (c.behavior === 'COURTING' ? Math.sin(c.wavePhase) * 0.2 : 0), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#1E3A52';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  private renderShadeZones(ctx: CanvasRenderingContext2D) {
+    const highlightShade = this.predator.active || this.activeTool === 'PLANT';
+    ctx.save();
+    for (const m of this.mangroves) {
+      const r = this.getMangroveShadeRadius(m);
+      const sx = m.x + 8;
+      const sy = m.y + 8;
+
+      ctx.fillStyle = highlightShade ? 'rgba(14, 52, 42, 0.28)' : 'rgba(18, 36, 26, 0.20)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (highlightShade) {
+        ctx.strokeStyle = 'rgba(134, 239, 172, 0.45)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    ctx.restore();
+  }
+
+  private renderMangroves(ctx: CanvasRenderingContext2D) {
+    const t = performance.now() * 0.0012;
+    const blend = this.getSeasonBlend();
+    const palA = SEASON_INFO[blend.current].foliagePalette;
+    const palB = SEASON_INFO[blend.next].foliagePalette;
+    const cDark = lerpHex(palA[0], palB[0], blend.t);
+    const cMid = lerpHex(palA[1], palB[1], blend.t);
+    const cLight = lerpHex(palA[2], palB[2], blend.t);
+
+    for (const m of this.mangroves) {
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      const s = m.maturity;
+      ctx.scale(s, s);
+
+      ctx.strokeStyle = '#4A3A2A';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      for (let r = -2; r <= 2; r++) {
+        ctx.beginPath();
+        ctx.moveTo(r * 3, -6);
+        ctx.quadraticCurveTo(r * 16, -2, r * 22, 20 + Math.abs(r) * 3);
+        ctx.stroke();
+      }
+
+      const activeShake = m.shakeTimer && m.shakeTimer > 0 ? Math.sin(m.shakeTimer * 42) * 6.5 : 0;
+      const sway = Math.sin(t + m.swayOffset) * 3 + activeShake;
+      const clusters = [
+        { x: -16 + sway, y: -24, r: 22, c: cDark },
+        { x: 16 + sway, y: -22, r: 20, c: cMid },
+        { x: 0 + sway, y: -34, r: 25, c: cLight },
+      ];
+      for (const cl of clusters) {
+        ctx.fillStyle = cl.c;
+        ctx.beginPath();
+        ctx.arc(cl.x, cl.y, cl.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Subtle spring coastal blossoms
+      if (blend.current === 'PRIMAVERA' || (blend.next === 'PRIMAVERA' && blend.t > 0.4)) {
+        ctx.fillStyle = 'rgba(254, 249, 195, 0.72)';
+        const blossoms = [
+          [-14 + sway, -28],
+          [8 + sway, -38],
+          [16 + sway, -24],
+        ];
+        for (const [bx, by] of blossoms) {
+          ctx.beginPath();
+          ctx.arc(bx, by, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private renderPredator(ctx: CanvasRenderingContext2D) {
+    const p = this.predator;
+    const wing = Math.sin(p.wingPhase) * 24;
+    const facingRight = p.vx >= 0 ? 1 : -1;
+    const target = p.targetCrabId ? this.crabs.find((c) => c.id === p.targetCrabId) : null;
+
+    // Telegraph reticle around targeted exposed crab
+    if (target && (p.state === 'CIRCLING' || p.state === 'DIVING')) {
+      ctx.save();
+      const pulse = 22 + Math.sin(performance.now() * 0.012) * 4;
+      ctx.strokeStyle = p.state === 'DIVING' ? '#EF4444' : '#F59E0B';
+      ctx.lineWidth = p.state === 'DIVING' ? 2.6 : 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Ground shadow (grows & sharpens as predator descends)
+    const shadowScale = 0.7 + (1 - p.diveAltitude) * 0.35;
+    const shadowAlpha = 0.22 + (1 - p.diveAltitude) * 0.2;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.scale(facingRight * shadowScale, shadowScale);
+    ctx.fillStyle = `rgba(12, 22, 26, ${shadowAlpha})`;
+    ctx.beginPath();
+    ctx.moveTo(42, 0);
+    ctx.quadraticCurveTo(10, -12, -20, -42 - wing * 0.7);
+    ctx.quadraticCurveTo(-8, -8, -32, 0);
+    ctx.quadraticCurveTo(-8, 8, -20, 42 + wing * 0.7);
+    ctx.quadraticCurveTo(10, 12, 42, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Elevated coastal bird silhouette (clickable target to scare away)
+    const birdY = p.y - p.diveAltitude * 78;
+    const birdScale = p.species === 'GULL' ? 0.86 : 1.05;
+    ctx.save();
+    ctx.translate(p.x, birdY);
+    ctx.scale(facingRight * birdScale, birdScale);
+
+    // Wings
+    ctx.fillStyle = p.species === 'GULL' ? '#F8FAFC' : '#E2E8F0';
+    ctx.strokeStyle = p.species === 'GULL' ? '#475569' : '#334155';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.quadraticCurveTo(-4, -18 - wing, -30, -38 - wing);
+    ctx.quadraticCurveTo(-18, -8, -26, 0);
+    ctx.quadraticCurveTo(-18, 8, -30, 38 + wing);
+    ctx.quadraticCurveTo(-4, 18 + wing, 14, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Wingtip accent for gull
+    if (p.species === 'GULL') {
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.arc(-26, -34 - wing, 5, 0, Math.PI * 2);
+      ctx.arc(-26, 34 + wing, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Body & neck
+    ctx.fillStyle = p.species === 'GULL' ? '#FFFFFF' : '#F1F5F9';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 20, 7.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Head & pointed bill
+    const headX = p.species === 'HERON' ? 25 : 19;
+    ctx.fillStyle = '#F8FAFC';
+    ctx.beginPath();
+    ctx.arc(headX, -2, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#F59E0B';
+    ctx.beginPath();
+    ctx.moveTo(headX + 4, -4);
+    ctx.lineTo(headX + (p.species === 'HERON' ? 18 : 11), -1);
+    ctx.lineTo(headX + 4, 1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private renderParticles(ctx: CanvasRenderingContext2D) {
+    for (const p of this.particles) {
+      const a = p.alpha * (1 - p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = Math.max(0, a);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private renderTerrariumRoomBackdrop(ctx: CanvasRenderingContext2D, b: MapBounds) {
+    ctx.save();
+    // Indoor workbench / wooden tabletop surface
+    const tableGrad = ctx.createLinearGradient(0, 0, 0, WORLD_H);
+    tableGrad.addColorStop(0, '#1B1410');
+    tableGrad.addColorStop(0.35, '#291E17');
+    tableGrad.addColorStop(1, '#1F1712');
+    ctx.fillStyle = tableGrad;
+    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    // Wood table planks & grain lines
+    ctx.strokeStyle = 'rgba(10, 7, 5, 0.35)';
+    ctx.lineWidth = 2;
+    for (let y = 72; y < WORLD_H; y += 92) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(WORLD_W, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(182, 138, 96, 0.055)';
+    ctx.lineWidth = 1.4;
+    for (let y = 26; y < WORLD_H; y += 34) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(WORLD_W * 0.3, y + 6, WORLD_W * 0.7, y - 6, WORLD_W, y + 2);
+      ctx.stroke();
+    }
+
+    // Soft overhead desk lamp glow behind the terrarium
+    const cx = (b.minX + b.maxX) * 0.5;
+    const cy = (b.minY + b.maxY) * 0.5;
+    const lampGlow = ctx.createRadialGradient(cx, b.minY - 20, 40, cx, cy, (b.maxX - b.minX) * 0.75);
+    lampGlow.addColorStop(0, 'rgba(254, 240, 199, 0.16)');
+    lampGlow.addColorStop(1, 'rgba(254, 240, 199, 0)');
+    ctx.fillStyle = lampGlow;
+    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    // Drop shadow cast by the glass terrarium onto the table
+    const w = b.maxX - b.minX;
+    const h = b.maxY - b.minY;
+    ctx.fillStyle = 'rgba(7, 5, 4, 0.58)';
+    ctx.beginPath();
+    ctx.roundRect(b.minX - 6, b.minY + 10, w + 20, h + 32, 10);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private renderTerrariumEnclosure(ctx: CanvasRenderingContext2D, b: MapBounds) {
+    const w = b.maxX - b.minX;
+    const h = b.maxY - b.minY;
+    const style = HABITAT_TIERS[this.habitatTier].enclosureStyle;
+    ctx.save();
+
+    // 3D front cutaway wall showing layered terrarium substrate (sand, peat humus, drainage gravel)
+    const cutH = 26;
+    const cutY = b.maxY;
+    ctx.fillStyle = '#C6AC80';
+    ctx.fillRect(b.minX, cutY, w, 9);
+    ctx.fillStyle = '#58412F';
+    ctx.fillRect(b.minX, cutY + 9, w, 9);
+    ctx.fillStyle = '#3F4449';
+    ctx.fillRect(b.minX, cutY + 18, w, 8);
+
+    for (let px = b.minX + 10; px < b.maxX - 8; px += 18) {
+      ctx.fillStyle = px % 36 === 0 ? '#687078' : '#525860';
+      ctx.beginPath();
+      ctx.ellipse(px, cutY + 22, 4.5, 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Translucent glass pane over cutaway
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.18)';
+    ctx.fillRect(b.minX, cutY, w, cutH);
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.52)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(b.minX, cutY, w, cutH);
+
+    // Glass wall reflections & frame border
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.44)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(b.minX, b.minY, w, h);
+
+    const frameColor =
+      style === 'ROCK_POOL' ? '#4B5563' : style === 'MANGROVE_PEN' ? '#7C5438' : '#6D482F';
+    const cornerColor =
+      style === 'ROCK_POOL' ? '#1F2937' : '#4A2F1D';
+
+    ctx.strokeStyle = frameColor;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(b.minX - 3, b.minY - 3, w + 6, h + cutH + 6);
+
+    ctx.fillStyle = cornerColor;
+    const corners = [
+      [b.minX - 7, b.minY - 7],
+      [b.maxX - 2, b.minY - 7],
+      [b.minX - 7, b.maxY + cutH - 2],
+      [b.maxX - 2, b.maxY + cutH - 2],
+    ];
+    for (const [cx, cy] of corners) {
+      ctx.fillRect(cx, cy, 9, 9);
+    }
+
+    // Specular glass reflections on corners
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.22)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(b.minX + 14, b.minY + 14);
+    ctx.lineTo(b.minX + 92, b.minY + 14);
+    ctx.moveTo(b.minX + 14, b.minY + 14);
+    ctx.lineTo(b.minX + 14, b.minY + 62);
+    ctx.moveTo(b.maxX - 18, b.minY + 20);
+    ctx.lineTo(b.maxX - 56, b.minY + 58);
+    ctx.stroke();
+
+    // Terrarium top UV/heat lamp hood
+    const hoodW = Math.min(240, w * 0.44);
+    const hoodX = (b.minX + b.maxX) * 0.5 - hoodW * 0.5;
+    ctx.fillStyle = '#1E293B';
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(hoodX, b.minY - 12, hoodW, 11, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = this.timeOfDay >= 0.78 ? 'rgba(96, 165, 250, 0.7)' : 'rgba(254, 240, 138, 0.85)';
+    ctx.fillRect(hoodX + 12, b.minY - 4, hoodW - 24, 3);
+
+    ctx.restore();
+  }
+
+  private renderWeatherOverlay(ctx: CanvasRenderingContext2D) {
+    const terrarium = this.isTerrariumMode();
+    if (this.weather === 'TORMENTA_VERANO') {
+      ctx.fillStyle = terrarium ? 'rgba(205, 232, 245, 0.14)' : 'rgba(18, 42, 52, 0.26)';
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+      ctx.strokeStyle = terrarium ? 'rgba(224, 242, 254, 0.35)' : 'rgba(205, 232, 245, 0.45)';
+      ctx.lineWidth = terrarium ? 1.1 : 1.4;
+      ctx.beginPath();
+      for (const r of this.rainStreaks) {
+        ctx.moveTo(r.x, r.y);
+        if (terrarium) {
+          ctx.lineTo(r.x - 1, r.y + r.len * 0.35);
+        } else {
+          ctx.lineTo(r.x - r.len * 0.28, r.y + r.len);
+        }
+      }
+      ctx.stroke();
+
+      if (!terrarium && this.lightningFlash > 0) {
+        ctx.fillStyle = `rgba(240, 249, 255, ${this.lightningFlash * 0.32})`;
+        ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+      }
+    } else if (this.weather === 'OLA_CALOR') {
+      ctx.fillStyle = 'rgba(234, 154, 62, 0.12)';
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    } else if (this.weather === 'MAREA_EXCEPCIONAL') {
+      ctx.fillStyle = 'rgba(20, 74, 88, 0.14)';
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    }
+  }
+
+  private renderLockedMistBorder(ctx: CanvasRenderingContext2D) {
+    const style = HABITAT_TIERS[this.habitatTier].enclosureStyle;
+    if (this.mapLevel >= 4 && style === 'OPEN_ESTUARY') return;
+
+    const b = this.getCurrentBounds();
+    const w = b.maxX - b.minX;
+    const h = b.maxY - b.minY;
+    ctx.save();
+
+    if (this.mapLevel < 4) {
+      ctx.fillStyle =
+        style === 'GLASS_TERRARIUM'
+          ? 'rgba(9, 26, 31, 0.72)'
+          : style === 'ROCK_POOL'
+          ? 'rgba(13, 32, 38, 0.64)'
+          : 'rgba(13, 40, 46, 0.56)';
+      ctx.fillRect(0, 0, WORLD_W, b.minY);
+      ctx.fillRect(0, b.maxY, WORLD_W, WORLD_H - b.maxY);
+      ctx.fillRect(0, b.minY, b.minX, h);
+      ctx.fillRect(b.maxX, b.minY, WORLD_W - b.maxX, h);
+    }
+
+    if (style === 'GLASS_TERRARIUM') {
+      // Captive glass tank walls + warm wood trim
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.45)';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(b.minX, b.minY, w, h);
+
+      ctx.strokeStyle = '#7C5438';
+      ctx.lineWidth = 3.5;
+      ctx.strokeRect(b.minX - 3, b.minY - 3, w + 6, h + 6);
+
+      // Corner joints & subtle glass reflection streak
+      ctx.fillStyle = '#5C3B24';
+      const corners = [
+        [b.minX - 6, b.minY - 6],
+        [b.maxX - 2, b.minY - 6],
+        [b.minX - 6, b.maxY - 2],
+        [b.maxX - 2, b.maxY - 2],
+      ];
+      for (const [cx, cy] of corners) {
+        ctx.fillRect(cx, cy, 8, 8);
+      }
+
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.18)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(b.minX + 18, b.minY + 12);
+      ctx.lineTo(b.minX + 86, b.minY + 12);
+      ctx.stroke();
+    } else if (style === 'ROCK_POOL') {
+      // Slate rock wall border around captive tide pool
+      ctx.strokeStyle = '#4B5563';
+      ctx.lineWidth = 7;
+      ctx.strokeRect(b.minX, b.minY, w, h);
+
+      ctx.fillStyle = '#6B7280';
+      ctx.strokeStyle = '#374151';
+      ctx.lineWidth = 1.5;
+      for (let x = b.minX; x <= b.maxX; x += 48) {
+        ctx.beginPath();
+        ctx.ellipse(x, b.minY, 12, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(x, b.maxY, 12, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      for (let y = b.minY + 36; y < b.maxY; y += 48) {
+        ctx.beginPath();
+        ctx.ellipse(b.minX, y, 6, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(b.maxX, y, 6, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (style === 'MANGROVE_PEN') {
+      // Timber pilings & coastal rope enclosure
+      ctx.strokeStyle = 'rgba(214, 190, 152, 0.72)';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(b.minX, b.minY, w, h);
+
+      ctx.fillStyle = '#6E5035';
+      for (let x = b.minX; x <= b.maxX; x += 64) {
+        ctx.fillRect(x - 4, b.minY - 5, 8, 10);
+        ctx.fillRect(x - 4, b.maxY - 5, 8, 10);
+      }
+      for (let y = b.minY + 56; y < b.maxY; y += 64) {
+        ctx.fillRect(b.minX - 5, y - 4, 10, 8);
+        ctx.fillRect(b.maxX - 5, y - 4, 10, 8);
+      }
+    } else {
+      // Open estuary expansion boundary
+      ctx.strokeStyle = 'rgba(230, 213, 184, 0.42)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 8]);
+      ctx.strokeRect(b.minX, b.minY, w, h);
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+  }
+
+  private renderNotes(ctx: CanvasRenderingContext2D) {
+    ctx.save();
+    ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    for (const n of this.notes) {
+      const alpha = Math.min(1, (1 - n.life / n.maxLife) * 1.6);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = 'rgba(15, 29, 34, 0.85)';
+      const w = ctx.measureText(n.text).width + 18;
+      ctx.beginPath();
+      ctx.roundRect(n.x - w * 0.5, n.y - 14, w, 22, 6);
+      ctx.fill();
+      ctx.fillStyle = n.color;
+      ctx.fillText(n.text, n.x, n.y + 1);
+    }
+    ctx.restore();
+  }
+
+  private renderAtmosphere(ctx: CanvasRenderingContext2D) {
+    const blend = this.getSeasonBlend();
+    const wA = SEASON_INFO[blend.current].ambientWash;
+    const wB = SEASON_INFO[blend.next].ambientWash;
+    const wr = Math.round(wA[0] + (wB[0] - wA[0]) * blend.t);
+    const wg = Math.round(wA[1] + (wB[1] - wA[1]) * blend.t);
+    const wb = Math.round(wA[2] + (wB[2] - wA[2]) * blend.t);
+    const wa = (wA[3] + (wB[3] - wA[3]) * blend.t).toFixed(3);
+    ctx.fillStyle = `rgba(${wr}, ${wg}, ${wb}, ${wa})`;
+    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    if (this.timeOfDay > 0.56 && this.timeOfDay < 0.78) {
+      const f = Math.sin(((this.timeOfDay - 0.56) / 0.22) * Math.PI);
+      ctx.fillStyle = `rgba(217, 93, 57, ${f * 0.14})`;
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    } else if (this.timeOfDay >= 0.78) {
+      const f = Math.sin(((this.timeOfDay - 0.78) / 0.22) * Math.PI);
+      ctx.fillStyle = `rgba(12, 32, 48, ${f * 0.24})`;
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    }
+  }
+
+  private renderToolCursor(ctx: CanvasRenderingContext2D) {
+    ctx.save();
+    const x = this.pointerX;
+    const y = this.pointerY;
+
+    if (this.activeTool === 'DIG') {
+      const digR = 26 + (this.shovelLevel - 1) * 10;
+      ctx.strokeStyle = 'rgba(253, 230, 138, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(x, y, digR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Shovel upgrade Lv2+ detects underground tremors near cursor!
+      if (this.shovelLevel >= 2) {
+        const scanRadius = 115;
+        for (const h of this.hiddenSpots) {
+          if (!h.revealed && this.isWithinUnlockedBounds(h.x, h.y) && dist(x, y, h.x, h.y) < scanRadius) {
+            ctx.strokeStyle = 'rgba(134, 239, 172, 0.7)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(h.x, h.y, 13, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+      }
+    } else if (this.activeTool === 'MIST') {
+      ctx.strokeStyle = 'rgba(147, 197, 253, 0.75)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(x, y, 65, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (this.activeTool === 'FEED') {
+      ctx.strokeStyle = 'rgba(163, 230, 53, 0.8)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(x, y, 16, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (this.activeTool === 'PLANT') {
+      ctx.strokeStyle = 'rgba(134, 239, 172, 0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.arc(x + 8, y + 8, 92, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 36, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (this.activeTool === 'DECOR') {
+      const decorCol =
+        this.activeDecorKind === 'CORAL'
+          ? 'rgba(244, 162, 97, 0.85)'
+          : this.activeDecorKind === 'SEAGRASS'
+          ? 'rgba(82, 183, 136, 0.85)'
+          : 'rgba(209, 213, 219, 0.85)';
+      ctx.strokeStyle = 'rgba(134, 239, 172, 0.35)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.arc(x, y, 135, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = decorCol;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 22, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (this.hoveredHint) {
+      ctx.strokeStyle = this.hoveredHint.color;
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(this.hoveredHint.x, this.hoveredHint.y, this.hoveredHint.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+      const label = this.hoveredHint.label;
+      const tw = ctx.measureText(label).width + 16;
+      const tx = clamp(x + 14, 10, WORLD_W - tw - 10);
+      const ty = clamp(y - 32, 12, WORLD_H - 36);
+      ctx.fillStyle = 'rgba(11, 32, 37, 0.92)';
+      ctx.strokeStyle = 'rgba(230, 213, 184, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(tx, ty, tw, 24, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = this.hoveredHint.color;
+      ctx.textAlign = 'left';
+      ctx.fillText(label, tx + 8, ty + 16);
+    }
+
+    ctx.restore();
+  }
+}
