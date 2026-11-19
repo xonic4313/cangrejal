@@ -21,6 +21,7 @@ const FILTER_TABS: { id: LogFilter; label: string }[] = [
   { id: 'DEPREDADOR', label: 'Depredadores' },
   { id: 'ECOSISTEMA', label: 'Ecosistema' },
   { id: 'DESCUBRIMIENTO', label: 'Especies' },
+  { id: 'LOGRO', label: 'Logros' },
   { id: 'DESPEDIDA', label: 'En memoria' },
 ];
 
@@ -33,6 +34,7 @@ const CATEGORY_LABELS: Record<CrabLogCategory, { label: string; textClass: strin
   DEPREDADOR: { label: 'Depredador', textClass: 'text-[#FCA5A5]' },
   ECOSISTEMA: { label: 'Ecosistema', textClass: 'text-[#E6D5B8]' },
   DESCUBRIMIENTO: { label: 'Descubrimiento', textClass: 'text-[#F9A8D4]' },
+  LOGRO: { label: 'Logro', textClass: 'text-[#FDE68A]' },
   DESPEDIDA: { label: 'En memoria', textClass: 'text-[#C4B5FD]' },
 };
 
@@ -49,6 +51,7 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
       DEPREDADOR: 0,
       ECOSISTEMA: 0,
       DESCUBRIMIENTO: 0,
+      LOGRO: 0,
       DESPEDIDA: 0,
     };
     for (const e of entries) {
@@ -63,36 +66,46 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
   }, [entries, filter]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#08171A]/82 p-4">
-      <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-xl bg-[#0F2D33] border border-[#E6D5B8]/25 text-[#F7F1E5] overflow-hidden">
+    <div className="fixed inset-0 z-40 flex justify-end pointer-events-none">
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Cerrar bitácora"
+        className="hidden sm:block pointer-events-auto flex-1 bg-transparent cursor-default"
+      />
+
+      <aside
+        aria-label="Bitácora de cangrejos"
+        className="pointer-events-auto w-full sm:max-w-lg h-full flex flex-col bg-[#0F2D33]/96 backdrop-blur-md sm:border-l border-[#E6D5B8]/20 text-[#F7F1E5] shadow-2xl"
+      >
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 px-6 pt-6 pb-4 md:px-8 border-b border-[#E6D5B8]/14">
-          <div>
-            <h2 className="font-display text-2xl md:text-3xl font-bold text-[#F7F1E5]">
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-5 pb-3.5 border-b border-[#E6D5B8]/14 safe-drawer-pad-top">
+          <div className="min-w-0">
+            <h2 className="font-display text-xl md:text-2xl font-bold text-[#F7F1E5]">
               Bitácora de cangrejos
             </h2>
-            <p className="mt-1 text-xs md:text-sm text-[#E6D5B8]/80 font-mono tabular-nums">
-              Mudas: {counts.MUDA} · Evoluciones: {counts.EVOLUCION} · Apareamientos: {counts.APAREAMIENTO} · Tesoros: {counts.TESORO} · Depredadores: {counts.DEPREDADOR}
+            <p className="mt-0.5 text-[11px] sm:text-xs text-[#E6D5B8]/80 font-mono tabular-nums">
+              Mudas: {counts.MUDA} · Evol.: {counts.EVOLUCION} · Crías: {counts.APAREAMIENTO} · Logros: {counts.LOGRO}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {entries.length > 0 && (
               <button
                 type="button"
                 onClick={onClear}
                 aria-label="Limpiar bitácora"
-                className="flex items-center gap-1.5 px-3 h-11 rounded-lg bg-[#173E46] hover:bg-[#1E4F59] text-[#E6D5B8] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 h-10 rounded-lg bg-[#173E46] hover:bg-[#1E4F59] text-[#E6D5B8] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Limpiar</span>
+                <span className="hidden min-[380px]:inline">Limpiar</span>
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
               aria-label="Cerrar bitácora"
-              className="flex items-center justify-center w-11 h-11 rounded-lg bg-[#173E46] hover:bg-[#1E4F59] text-[#F7F1E5] cursor-pointer shrink-0"
+              className="flex items-center justify-center w-10 h-10 rounded-lg bg-[#173E46] hover:bg-[#1E4F59] text-[#F7F1E5] cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
@@ -100,8 +113,8 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
         </div>
 
         {/* Category Filter Tabs */}
-        <div className="px-6 py-3 md:px-8 border-b border-[#E6D5B8]/10 bg-[#0C252A]">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="px-4 sm:px-5 py-2.5 border-b border-[#E6D5B8]/10 bg-[#0C252A]/90">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
             {FILTER_TABS.map((tab) => {
               const active = filter === tab.id;
               return (
@@ -109,7 +122,7 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
                   key={tab.id}
                   type="button"
                   onClick={() => setFilter(tab.id)}
-                  className={`px-3 py-1.5 min-h-[36px] rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1.5 min-h-[38px] rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-[#D95D39] text-[#FFFDF9]'
                       : 'text-[#E6D5B8]/85 hover:bg-[#173E46] hover:text-[#F7F1E5]'
@@ -123,7 +136,7 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
         </div>
 
         {/* Entries List */}
-        <div className="flex-1 overflow-y-auto px-6 py-4 md:px-8 space-y-2.5">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-2.5 safe-drawer-pad-bottom">
           {filtered.length === 0 ? (
             <div className="py-12 text-center space-y-2">
               <div className="text-base font-semibold text-[#F7F1E5]">
@@ -131,8 +144,8 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
                   ? 'Aún no hay registros en la bitácora'
                   : 'No hay eventos en esta categoría'}
               </div>
-              <p className="text-xs md:text-sm text-[#E6D5B8]/75 max-w-md mx-auto">
-                Inicia el santuario y observa cómo se registran automáticamente las mudas, nacimientos, rescates y hallazgos bajo la arena.
+              <p className="text-xs text-[#E6D5B8]/75 max-w-sm mx-auto">
+                Inicia el santuario y observa cómo se registran automáticamente las mudas, nacimientos, rescates y hallazgos.
               </p>
             </div>
           ) : (
@@ -142,9 +155,9 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
               return (
                 <div
                   key={entry.id}
-                  className="rounded-lg bg-[#14373E]/85 border border-[#E6D5B8]/12 px-4 py-3"
+                  className="rounded-lg bg-[#14373E]/85 border border-[#E6D5B8]/12 px-3.5 py-2.5"
                 >
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#E6D5B8]/75">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#E6D5B8]/75">
                     <span className={`font-semibold ${cat.textClass}`}>{cat.label}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">Día {entry.day}</span>
@@ -164,7 +177,7 @@ export function CrabLog({ entries, onClear, onClose }: CrabLogProps) {
             })
           )}
         </div>
-      </div>
+      </aside>
     </div>
   );
 }

@@ -1,12 +1,26 @@
 import { soundEngine } from './audio';
 import {
+  ACHIEVEMENTS_CATALOG,
+  EMPTY_ACHIEVEMENT_STATS,
+  buildAchievementsSnapshot,
+  countRareDiscovered,
+  loadStoredAchievements,
+  saveStoredAchievements,
+} from './achievements';
+import {
   BOND_TIERS,
+  CRAB_ACCESSORIES,
+  CRAB_AURAS,
+  CRAB_GLAZES,
   PERSONALITIES,
   PERSONALITY_INFO,
   QUEST_TEMPLATES,
+  RARITY_META,
   SPECIES_FAVORITE_FOODS,
   getBondTier,
   getBondTierIndex,
+  getCrabMoodVoice,
+  getGlazeIdByHex,
 } from './crabTraits';
 import {
   SHOP_CATALOG,
@@ -21,15 +35,24 @@ import {
   SEASON_ORDER,
   SPECIES_GUIDE,
   STAGE_LABELS,
+  TERRARIUM_STYLES,
+  TERRARIUM_STYLE_LIST,
   TERRARIUM_TIDE_LABELS,
   TERRARIUM_WEATHER_LABELS,
   TIDE_LABELS,
   WEATHER_LABELS,
 } from './speciesInfo';
 import type {
+  AchievementId,
+  AchievementStats,
   Burrow,
   CalciumRock,
+  ChestItemCategory,
+  ChestReward,
+  CosmeticRarity,
   Crab,
+  CrabAccessory,
+  CrabAura,
   CrabLogCategory,
   CrabLogEntry,
   CrabRosterEntry,
@@ -39,6 +62,8 @@ import type {
   EmoteKind,
   Footprint,
   GameCounters,
+  HabitatMode,
+  InventorySnapshot,
   MoldPatch,
   Quest,
   QuestKind,
@@ -65,6 +90,9 @@ import type {
   SeasonType,
   SelectedInspect,
   ShopItemId,
+  StoredCrab,
+  StoredCrabEntry,
+  TerrariumStyleId,
   TideFind,
   TideFindKind,
   TidePhase,
@@ -108,6 +136,26 @@ interface MapBounds {
   maxX: number;
   minY: number;
   maxY: number;
+}
+
+interface ZoneWorldState {
+  elevation: number[];
+  moisture: number[];
+  oxygen: number[];
+  biofilm: number[];
+  craters: number[];
+  mapLevel: MapLevel;
+  crabs: Crab[];
+  burrows: Burrow[];
+  hiddenSpots: HiddenSpot[];
+  foodItems: FoodItem[];
+  tideFinds: TideFind[];
+  mangroves: MangroveNode[];
+  calciumRocks: CalciumRock[];
+  decorItems: DecorItem[];
+  moldPatches: MoldPatch[];
+  pellets: SandPellet[];
+  footprints: Footprint[];
 }
 
 const LEVEL_BOUNDS: Record<MapLevel, MapBounds> = {
@@ -404,7 +452,31 @@ export class CrabEcosystemEngine {
   private lastPointerT = 0;
   private locatePing: { x: number; y: number; life: number } | null = null;
   private autosaveTimer = 20;
+
+  // Active habitat view (Terrarium vs Open Beach) + persistent background zone
+  private activeHabitat: HabitatMode = 'TERRARIUM';
+  private inactiveZones: Partial<Record<HabitatMode, ZoneWorldState>> = {};
+
+  // Chests, cosmetics & sanctuary inventory (crabs, clothes/skins, terrariums)
+  private chestsAvailable = 2;
+  private unlockedGlazes: Set<string> = new Set(['NATURAL']);
+  private unlockedAccessories: Set<CrabAccessory> = new Set(['NONE']);
+  private unlockedAuras: Set<CrabAura> = new Set(['NONE']);
+  private unlockedTerrariums: Set<TerrariumStyleId> = new Set([
+    'CLASSIC_WOOD',
+    'SLATE_GROTTO',
+    'BOTANIC_OAK',
+    'MOON_REEF',
+    'CORAL_PALACE',
+  ]);
+  private activeTerrariumStyle: TerrariumStyleId = 'CLASSIC_WOOD';
+  private storedCrabs: StoredCrab[] = [];
+  private pendingChestReward: ChestReward | null = null;
   private gameTime = 0;
+  private achievementStats: AchievementStats = { ...EMPTY_ACHIEVEMENT_STATS };
+  private unlockedAchievements: Record<string, number> = {};
+  private recentAchievementUnlock: { id: AchievementId; title: string; rewardPearls: number } | null = null;
+  private recentAchievementTimer = 0;
 
   // Touch support (Android): long-press emulates the right-click "guide crab" action
   private isTouchDevice = false;
@@ -441,6 +513,7 @@ export class CrabEcosystemEngine {
     this.onGameOver = callbacks.onGameOver;
 
     this.loadStoredLog();
+    this.loadAchievementsFromStorage();
     this.resetWorld(false);
     this.resize();
   }
@@ -493,6 +566,99 @@ export class CrabEcosystemEngine {
     this.saveStoredLog();
   }
 
+  private loadAchievementsFromStorage() {
+    const stored = loadStoredAchievements();
+    this.achievementStats = stored.stats;
+    this.unlockedAchievements = stored.unlocked;
+  }
+
+  private persistAchievements() {
+    saveStoredAchievements({
+      stats: this.achievementStats,
+      unlocked: this.unlockedAchievements,
+    });
+  }
+
+  private syncAchievementStats(includeLiveEcoHealth: boolean) {
+    let changed = false;
+    const bump = <K extends keyof AchievementStats>(key: K, val: number) => {
+      const clean = Math.max(0, Math.round(val));
+      if (clean > this.achievementStats[key]) {
+        this.achievementStats[key] = clean;
+        changed = true;
+      }
+    };
+
+    bump('totalMolts', this.moltsCompleted);
+    bump('rareSpeciesDiscovered', countRareDiscovered(this.discoveredSpecies));
+    bump('totalSpeciesDiscovered', this.discoveredSpecies.size);
+    bump('totalRescues', this.rescuedCount);
+    bump('totalExcavations', this.excavationsDone);
+    bump('evolutionNodesCount', this.unlockedEvolutionNodes.size);
+    bump('maxHabitatTier', this.habitatTier);
+
+    const otherMode: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    const allCrabs = [...this.crabs, ...(this.inactiveZones[otherMode]?.crabs ?? [])];
+    if (allCrabs.length > 0) {
+      let bestBond = 0;
+      for (const c of allCrabs) {
+        if (c.bond > bestBond) bestBond = c.bond;
+      }
+      bump('maxBond', bestBond);
+    }
+    if (this.activeHabitat === 'BEACH') {
+      bump('maxHabitatTier', 4);
+    }
+
+    if (includeLiveEcoHealth && this.gameTime > 0.5) {
+      bump('maxEcosystemHealth', this.computeEcoHealth());
+    }
+
+    return changed;
+  }
+
+  private evaluateAchievements(allowUnlock = true) {
+    const statsChanged = this.syncAchievementStats(allowUnlock);
+    if (!allowUnlock) return;
+
+    let unlockedAny = false;
+    for (const def of ACHIEVEMENTS_CATALOG) {
+      if (this.unlockedAchievements[def.id] !== undefined) continue;
+      if (def.getValue(this.achievementStats) >= def.target) {
+        this.unlockedAchievements[def.id] = Date.now();
+        const pearlGain = this.grantPearls(def.rewardPearls);
+        this.recentAchievementUnlock = {
+          id: def.id,
+          title: def.title,
+          rewardPearls: pearlGain,
+        };
+        this.recentAchievementTimer = 5.5;
+        soundEngine.playDiscovery();
+        this.spawnNote(
+          WORLD_W * 0.5,
+          92,
+          `¡Logro desbloqueado: ${def.title}! (+${pearlGain} Perlas)`,
+          '#FDE68A'
+        );
+        this.recordLog(
+          'LOGRO',
+          `Logro: ${def.title}`,
+          `${def.description} (+${pearlGain} Perlas).`
+        );
+        unlockedAny = true;
+      }
+    }
+
+    if (statsChanged || unlockedAny) {
+      this.persistAchievements();
+      if (unlockedAny) this.emitHud();
+    }
+  }
+
+  private allTerrariumIds(): Set<TerrariumStyleId> {
+    return new Set(['CLASSIC_WOOD', 'SLATE_GROTTO', 'BOTANIC_OAK', 'MOON_REEF', 'CORAL_PALACE']);
+  }
+
   public resetWorld(recordStart = true, preservePrestige = false) {
     if (!preservePrestige) {
       this.habitatTier = 1;
@@ -503,6 +669,17 @@ export class CrabEcosystemEngine {
       this.pendingUnlockSpecies = null;
       this.pearls = 10;
       this.hasAutoCollector = false;
+      this.chestsAvailable = 2;
+      this.unlockedGlazes = new Set(['NATURAL']);
+      this.unlockedAccessories = new Set(['NONE']);
+      this.unlockedAuras = new Set(['NONE']);
+      this.unlockedTerrariums = this.allTerrariumIds();
+      this.activeTerrariumStyle = 'CLASSIC_WOOD';
+      this.storedCrabs = [];
+      this.pendingChestReward = null;
+    } else {
+      this.unlockedTerrariums = this.allTerrariumIds();
+      this.pendingChestReward = null;
     }
 
     this.day = 1;
@@ -537,9 +714,6 @@ export class CrabEcosystemEngine {
     this.gameOverReason = null;
     this.nameCounter = Math.floor(Math.random() * CRAB_NAMES_ES.length);
 
-    this.footprints = [];
-    this.moldPatches = [];
-    this.moldCheckTimer = 8;
     this.quests = [];
     this.happyStreak = 0;
     this.carriedCrabId = null;
@@ -550,44 +724,16 @@ export class CrabEcosystemEngine {
       this.counters = { inspected: 0, petted: 0, carried: 0, fed: 0, misted: 0, cleaned: 0, dug: 0 };
     }
 
-    this.crabs = [];
-    this.burrows = [];
-    this.hiddenSpots = [];
-    this.foodItems = [];
-    this.tideFinds = [];
-    this.tideFindSpawnTimer = 9;
-    this.mangroves = [];
-    this.calciumRocks = [];
-    this.decorItems = [];
     this.waterRipples = [];
     this.sandTapRipples = [];
     this.marineFish = [];
-    this.pellets = [];
     this.particles = [];
     this.rainStreaks = [];
     this.notes = [];
     this.splashSoundCooldown = 0;
     this.dragSplashCooldown = 0;
     this.hoveredHint = null;
-
-    this.initTerrain();
-    this.paintBaseTerrain();
-
-    const pool = this.getTerrariumPool();
-    for (let i = 0; i < 9; i++) {
-      this.marineFish.push({
-        x: this.isTerrariumMode()
-          ? pool.cx + randRange(-pool.rx * 0.55, pool.rx * 0.55)
-          : randRange(WORLD_W * 0.58, WORLD_W - 40),
-        y: this.isTerrariumMode()
-          ? pool.cy + randRange(-pool.ry * 0.5, pool.ry * 0.5)
-          : randRange(WORLD_H * 0.42, WORLD_H - 36),
-        vx: randRange(-26, 26),
-        vy: randRange(-18, 18),
-        phase: Math.random() * Math.PI * 2,
-        size: randRange(4.2, 6.8),
-      });
-    }
+    this.inactiveZones = {};
 
     for (let i = 0; i < 110; i++) {
       this.rainStreaks.push({
@@ -613,126 +759,12 @@ export class CrabEcosystemEngine {
       cooldown: 28,
     };
 
-    this.initTerrain();
-    this.paintBaseTerrain();
+    // Build both persistent zones: spacious Beach Mode + intimate Terrarium Mode
+    this.populateZoneWorld('BEACH');
+    this.inactiveZones.BEACH = this.captureZoneState();
 
-    // Initial mangroves inside starter captive enclosure
-    const mangrovePositions = [
-      { x: 325, y: 245, mat: 0.9 },
-      { x: 410, y: 225, mat: 0.82 },
-      { x: 335, y: 420, mat: 0.86 },
-    ];
-    for (const mp of mangrovePositions) {
-      this.mangroves.push({
-        id: uid('mng'),
-        x: mp.x,
-        y: mp.y,
-        maturity: mp.mat,
-        swayOffset: Math.random() * Math.PI * 2,
-        leafDropTimer: randRange(8, 18),
-      });
-    }
-
-    // Starter natural decorations inside enclosure (seagrass inside the water dish/margin)
-    const starterPool = this.getTerrariumPool();
-    this.decorItems.push(
-      {
-        id: uid('dcr'),
-        x: this.isTerrariumMode() ? starterPool.cx - 12 : 685,
-        y: this.isTerrariumMode() ? starterPool.cy - 4 : 440,
-        kind: 'SEAGRASS',
-        variant: 0,
-        swayOffset: 0.7,
-        radius: 20,
-      },
-      {
-        id: uid('dcr'),
-        x: 545,
-        y: 475,
-        kind: 'DECOR_ROCK',
-        variant: 1,
-        swayOffset: 1.9,
-        radius: 18,
-      }
-    );
-
-    // Initial shoreline tide finds for immediate exploration
-    this.spawnTideFind();
-    this.spawnTideFind();
-
-    // Initial 6 surface crabs inside captive enclosure bounds
-    const starters: { species: CrabSpecies; sex: 'M' | 'F'; stage: LifeStage; x: number; y: number }[] = [
-      { species: 'FIDDLER', sex: 'M', stage: 'ADULTO', x: 520, y: 315 },
-      { species: 'FIDDLER', sex: 'F', stage: 'SUBADULTO', x: 615, y: 380 },
-      { species: 'LAND_RED', sex: 'F', stage: 'ADULTO', x: 375, y: 280 },
-      { species: 'LAND_RED', sex: 'M', stage: 'SUBADULTO', x: 405, y: 455 },
-      { species: 'HERMIT', sex: 'M', stage: 'SUBADULTO', x: 485, y: 485 },
-      { species: 'HERMIT', sex: 'F', stage: 'JUVENIL', x: 660, y: 285 },
-    ];
-    for (const s of starters) {
-      this.crabs.push(this.createCrab(s.species, s.sex, s.stage, s.x, s.y));
-    }
-
-    // Pre-burrowed trapped & molting crabs inside starter enclosure
-    const trappedCrab = this.createCrab('FIDDLER', 'F', 'SUBADULTO', 465, 240);
-    trappedCrab.behavior = 'BURROWED_REST';
-    trappedCrab.hydration = 46;
-    const trappedBurrow: Burrow = {
-      id: uid('brw'),
-      x: 465,
-      y: 240,
-      radius: 17,
-      kind: 'TRAPPED',
-      species: 'FIDDLER',
-      crabId: trappedCrab.id,
-      pellets: 7,
-      chimneyHeight: 0,
-      hasExuvia: false,
-      moisture: 0.18,
-      sealProgress: 1,
-      disturbedCount: 0,
-      age: 12,
-    };
-    trappedCrab.burrowId = trappedBurrow.id;
-    this.crabs.push(trappedCrab);
-    this.burrows.push(trappedBurrow);
-
-    const moltingCrab = this.createCrab('LAND_RED', 'M', 'SUBADULTO', 360, 355);
-    moltingCrab.behavior = 'BURROWED_MOLTING';
-    moltingCrab.moltProgress = 0.65;
-    const moltBurrow: Burrow = {
-      id: uid('brw'),
-      x: 360,
-      y: 355,
-      radius: 20,
-      kind: 'MOLT',
-      species: 'LAND_RED',
-      crabId: moltingCrab.id,
-      pellets: 5,
-      chimneyHeight: 11,
-      hasExuvia: false,
-      moisture: 0.65,
-      sealProgress: 1,
-      disturbedCount: 0,
-      age: 18,
-    };
-    moltingCrab.burrowId = moltBurrow.id;
-    this.crabs.push(moltingCrab);
-    this.burrows.push(moltBurrow);
-
-    this.foodItems.push(
-      { id: uid('fd'), x: 560, y: 345, kind: 'DETRITUS', amount: 1, age: 0 },
-      { id: uid('fd'), x: 365, y: 310, kind: 'MANGROVE_LEAF', amount: 1, age: 0 },
-      { id: uid('fd'), x: 515, y: 475, kind: 'CALCIUM', amount: 1, age: 0 }
-    );
-
-    for (let i = 0; i < 6; i++) {
-      this.spawnHiddenSpot();
-    }
-
-    // Starter hermit arrives with a snug shell so the shell-swap mechanic is discoverable early
-    const starterHermit = this.crabs.find((c) => c.species === 'HERMIT' && c.stage === 'SUBADULTO');
-    if (starterHermit) starterHermit.shellFit = 0.42;
+    this.populateZoneWorld('TERRARIUM');
+    this.syncMarineFishToMode();
 
     for (let i = 0; i < 3; i++) this.addQuest();
 
@@ -744,18 +776,369 @@ export class CrabEcosystemEngine {
           ? `Mudanza a ${habInfo.name} (Ciclo ${this.prestigeCycles + 1})`
           : `Inicio en ${habInfo.name}`,
         preservePrestige
-          ? this.isTerrariumMode()
-            ? `Colonia trasladada a un terrario más amplio con multiplicador permanente ×${this.getNacarMultiplier().toFixed(2)} de nácar.`
-            : `¡Modo Playa desbloqueado! La colonia ahora habita la costa abierta con mareas reales y multiplicador ×${this.getNacarMultiplier().toFixed(2)} de nácar.`
-          : '8 ejemplares cautivos en un terrario de cristal inicial con sustrato húmedo, poza de agua y raíces.'
+          ? `Colonia trasladada con multiplicador permanente ×${this.getNacarMultiplier().toFixed(2)} de nácar. Alterna entre Terrario y Playa cuando quieras.`
+          : '4 compañeros en tu Terrario inicial (máx. 5) y 6 cangrejos libres en la Playa (máx. 12). Muévelos entre ambos mundos cuando quieras.'
       );
     }
 
+    this.resize();
     this.emitHud();
   }
 
+  private populateZoneWorld(mode: HabitatMode) {
+    this.activeHabitat = mode;
+    this.mapLevel = 1;
+    this.crabs = [];
+    this.burrows = [];
+    this.hiddenSpots = [];
+    this.foodItems = [];
+    this.tideFinds = [];
+    this.tideFindSpawnTimer = 9;
+    this.mangroves = [];
+    this.calciumRocks = [];
+    this.decorItems = [];
+    this.moldPatches = [];
+    this.pellets = [];
+    this.footprints = [];
+
+    this.initTerrain();
+    this.paintBaseTerrain();
+
+    const pool = this.getTerrariumPool();
+    if (this.marineFish.length === 0) {
+      for (let i = 0; i < 9; i++) {
+        this.marineFish.push({
+          x: mode === 'TERRARIUM'
+            ? pool.cx + randRange(-pool.rx * 0.55, pool.rx * 0.55)
+            : randRange(WORLD_W * 0.58, WORLD_W - 40),
+          y: mode === 'TERRARIUM'
+            ? pool.cy + randRange(-pool.ry * 0.5, pool.ry * 0.5)
+            : randRange(WORLD_H * 0.42, WORLD_H - 36),
+          vx: randRange(-26, 26),
+          vy: randRange(-18, 18),
+          phase: Math.random() * Math.PI * 2,
+          size: randRange(4.2, 6.8),
+        });
+      }
+    }
+
+    const mangrovePositions =
+      mode === 'TERRARIUM'
+        ? [
+            { x: 330, y: 245, mat: 0.9 },
+            { x: 345, y: 425, mat: 0.85 },
+          ]
+        : [
+            { x: 295, y: 230, mat: 0.95 },
+            { x: 395, y: 205, mat: 0.88 },
+            { x: 310, y: 420, mat: 0.9 },
+          ];
+    for (const mp of mangrovePositions) {
+      this.mangroves.push({
+        id: uid('mng'),
+        x: mp.x,
+        y: mp.y,
+        maturity: mp.mat,
+        swayOffset: Math.random() * Math.PI * 2,
+        leafDropTimer: randRange(8, 18),
+      });
+    }
+
+    this.decorItems.push(
+      {
+        id: uid('dcr'),
+        x: mode === 'TERRARIUM' ? pool.cx - 12 : 705,
+        y: mode === 'TERRARIUM' ? pool.cy - 4 : 445,
+        kind: 'SEAGRASS',
+        variant: 0,
+        swayOffset: 0.7,
+        radius: 20,
+      },
+      {
+        id: uid('dcr'),
+        x: mode === 'TERRARIUM' ? 535 : 565,
+        y: mode === 'TERRARIUM' ? 470 : 485,
+        kind: 'DECOR_ROCK',
+        variant: 1,
+        swayOffset: 1.9,
+        radius: 18,
+      }
+    );
+
+    this.spawnTideFind();
+    this.spawnTideFind();
+
+    if (mode === 'TERRARIUM') {
+      // Intimate terrarium starter colony: 4 unique crabs (2 surface + 2 burrowed, cap 5)
+      const starters: { species: CrabSpecies; sex: 'M' | 'F'; stage: LifeStage; x: number; y: number }[] = [
+        { species: 'FIDDLER', sex: 'M', stage: 'ADULTO', x: 525, y: 318 },
+        { species: 'HERMIT', sex: 'M', stage: 'SUBADULTO', x: 488, y: 472 },
+      ];
+      for (const s of starters) {
+        this.crabs.push(this.createCrab(s.species, s.sex, s.stage, s.x, s.y));
+      }
+
+      const trappedCrab = this.createCrab('FIDDLER', 'F', 'SUBADULTO', 465, 240);
+      trappedCrab.behavior = 'BURROWED_REST';
+      trappedCrab.hydration = 46;
+      const trappedBurrow: Burrow = {
+        id: uid('brw'),
+        x: 465,
+        y: 240,
+        radius: 17,
+        kind: 'TRAPPED',
+        species: 'FIDDLER',
+        crabId: trappedCrab.id,
+        pellets: 7,
+        chimneyHeight: 0,
+        hasExuvia: false,
+        moisture: 0.18,
+        sealProgress: 1,
+        disturbedCount: 0,
+        age: 12,
+      };
+      trappedCrab.burrowId = trappedBurrow.id;
+      this.crabs.push(trappedCrab);
+      this.burrows.push(trappedBurrow);
+
+      const moltingCrab = this.createCrab('LAND_RED', 'M', 'SUBADULTO', 370, 355);
+      moltingCrab.behavior = 'BURROWED_MOLTING';
+      moltingCrab.moltProgress = 0.65;
+      const moltBurrow: Burrow = {
+        id: uid('brw'),
+        x: 370,
+        y: 355,
+        radius: 20,
+        kind: 'MOLT',
+        species: 'LAND_RED',
+        crabId: moltingCrab.id,
+        pellets: 5,
+        chimneyHeight: 11,
+        hasExuvia: false,
+        moisture: 0.65,
+        sealProgress: 1,
+        disturbedCount: 0,
+        age: 18,
+      };
+      moltingCrab.burrowId = moltBurrow.id;
+      this.crabs.push(moltingCrab);
+      this.burrows.push(moltBurrow);
+    } else {
+      // Spacious Beach colony: 6 crabs (4 surface + 2 burrowed, cap 12+)
+      const beachStarters: { species: CrabSpecies; sex: 'M' | 'F'; stage: LifeStage; x: number; y: number }[] = [
+        { species: 'FIDDLER', sex: 'M', stage: 'ADULTO', x: 520, y: 315 },
+        { species: 'FIDDLER', sex: 'F', stage: 'ADULTO', x: 590, y: 375 },
+        { species: 'LAND_RED', sex: 'F', stage: 'ADULTO', x: 385, y: 290 },
+        { species: 'HERMIT', sex: 'M', stage: 'SUBADULTO', x: 495, y: 495 },
+      ];
+      for (const s of beachStarters) {
+        this.crabs.push(this.createCrab(s.species, s.sex, s.stage, s.x, s.y));
+      }
+
+      const trappedBeach = this.createCrab('LAND_RED', 'M', 'SUBADULTO', 440, 225);
+      trappedBeach.behavior = 'BURROWED_REST';
+      trappedBeach.hydration = 48;
+      const trappedBeachBurrow: Burrow = {
+        id: uid('brw'),
+        x: 440,
+        y: 225,
+        radius: 18,
+        kind: 'TRAPPED',
+        species: 'LAND_RED',
+        crabId: trappedBeach.id,
+        pellets: 6,
+        chimneyHeight: 9,
+        hasExuvia: false,
+        moisture: 0.2,
+        sealProgress: 1,
+        disturbedCount: 0,
+        age: 10,
+      };
+      trappedBeach.burrowId = trappedBeachBurrow.id;
+      this.crabs.push(trappedBeach);
+      this.burrows.push(trappedBeachBurrow);
+
+      const moltBeach = this.createCrab('HERMIT', 'F', 'SUBADULTO', 355, 360);
+      moltBeach.behavior = 'BURROWED_MOLTING';
+      moltBeach.moltProgress = 0.52;
+      const moltBeachBurrow: Burrow = {
+        id: uid('brw'),
+        x: 355,
+        y: 360,
+        radius: 18,
+        kind: 'MOLT',
+        species: 'HERMIT',
+        crabId: moltBeach.id,
+        pellets: 4,
+        chimneyHeight: 0,
+        hasExuvia: false,
+        moisture: 0.62,
+        sealProgress: 1,
+        disturbedCount: 0,
+        age: 14,
+      };
+      moltBeach.burrowId = moltBeachBurrow.id;
+      this.crabs.push(moltBeach);
+      this.burrows.push(moltBeachBurrow);
+    }
+
+    this.foodItems.push(
+      { id: uid('fd'), x: 560, y: 345, kind: 'DETRITUS', amount: 1, age: 0 },
+      { id: uid('fd'), x: 375, y: 315, kind: 'MANGROVE_LEAF', amount: 1, age: 0 },
+      { id: uid('fd'), x: 515, y: 475, kind: 'CALCIUM', amount: 1, age: 0 }
+    );
+
+    for (let i = 0; i < 6; i++) {
+      this.spawnHiddenSpot();
+    }
+
+    const starterHermit = this.crabs.find((c) => c.species === 'HERMIT' && c.stage === 'SUBADULTO');
+    if (starterHermit) starterHermit.shellFit = 0.42;
+  }
+
+  private captureZoneState(): ZoneWorldState {
+    return {
+      elevation: Array.from(this.elevation),
+      moisture: Array.from(this.moisture),
+      oxygen: Array.from(this.oxygen),
+      biofilm: Array.from(this.biofilm),
+      craters: Array.from(this.craters),
+      mapLevel: this.mapLevel,
+      crabs: this.crabs.map((c) => ({
+        ...c,
+        behavior: c.behavior === 'CARRIED' || c.behavior === 'SPARRING' ? 'FORAGING' : c.behavior,
+        sparPartnerId: null,
+        courtshipPartnerId: c.behavior === 'COURTING' ? c.courtshipPartnerId : null,
+      })),
+      burrows: this.burrows.map((b) => ({ ...b })),
+      hiddenSpots: this.hiddenSpots.map((h) => ({ ...h })),
+      foodItems: this.foodItems.map((f) => ({ ...f })),
+      tideFinds: this.tideFinds.map((t) => ({ ...t })),
+      mangroves: this.mangroves.map((m) => ({ ...m })),
+      calciumRocks: this.calciumRocks.map((r) => ({ ...r })),
+      decorItems: this.decorItems.map((d) => ({ ...d })),
+      moldPatches: this.moldPatches.map((m) => ({ ...m })),
+      pellets: this.pellets.map((p) => ({ ...p })),
+      footprints: this.footprints.map((f) => ({ ...f })),
+    };
+  }
+
+  private restoreZoneState(z: ZoneWorldState) {
+    const restoreArr = (target: Float32Array, src: number[]) => {
+      if (Array.isArray(src) && src.length === target.length) target.set(src);
+    };
+    restoreArr(this.elevation, z.elevation);
+    restoreArr(this.moisture, z.moisture);
+    restoreArr(this.oxygen, z.oxygen);
+    restoreArr(this.biofilm, z.biofilm);
+    restoreArr(this.craters, z.craters);
+    this.mapLevel = z.mapLevel ?? 1;
+    this.crabs = (z.crabs ?? []).map((cr) => ({
+      ...cr,
+      customGlaze: cr.customGlaze ?? null,
+      customAccessory: cr.customAccessory ?? 'NONE',
+      customAura: cr.customAura ?? 'NONE',
+      submersion: cr.submersion ?? (cr.waterDepth > 0 ? clamp(0.35 + cr.waterDepth * 0.65, 0.35, 1) : 0),
+      wetTimer: cr.wetTimer ?? (cr.waterDepth > 0 ? 4 : 0),
+      swimPhase: cr.swimPhase ?? randRange(0, Math.PI * 2),
+      waterPitch: cr.waterPitch ?? 0,
+      entrySplashCd: 0,
+    }));
+    this.burrows = z.burrows ?? [];
+    this.hiddenSpots = z.hiddenSpots ?? [];
+    this.foodItems = z.foodItems ?? [];
+    this.tideFinds = z.tideFinds ?? [];
+    this.mangroves = z.mangroves ?? [];
+    this.calciumRocks = z.calciumRocks ?? [];
+    this.decorItems = z.decorItems ?? [];
+    this.moldPatches = z.moldPatches ?? [];
+    this.pellets = z.pellets ?? [];
+    this.footprints = z.footprints ?? [];
+    this.paintBaseTerrain();
+    this.syncMarineFishToMode();
+  }
+
+  private syncMarineFishToMode() {
+    const terrarium = this.isTerrariumMode();
+    const pool = this.getTerrariumPool();
+    for (const fish of this.marineFish) {
+      fish.x = terrarium
+        ? pool.cx + randRange(-pool.rx * 0.5, pool.rx * 0.5)
+        : randRange(WORLD_W * 0.58, WORLD_W - 40);
+      fish.y = terrarium
+        ? pool.cy + randRange(-pool.ry * 0.5, pool.ry * 0.5)
+        : randRange(WORLD_H * 0.42, WORLD_H - 36);
+    }
+  }
+
+  public switchHabitatMode(target: HabitatMode): { ok: boolean; message: string } {
+    if (this.activeHabitat === target) {
+      this.resize();
+      this.emitHud();
+      return { ok: true, message: target === 'TERRARIUM' ? 'Ya estás en el Terrario.' : 'Ya estás en la Playa.' };
+    }
+
+    if (this.carriedCrabId) this.dropCarried();
+    this.pendingGrab = null;
+    this.selectedId = null;
+    this.selectedType = null;
+    this.hoveredHint = null;
+    this.waterRipples = [];
+    this.sandTapRipples = [];
+    this.particles = [];
+    this.notes = [];
+    this.rewardBottles = [];
+    this.predator.active = false;
+    this.predator.targetCrabId = null;
+
+    this.inactiveZones[this.activeHabitat] = this.captureZoneState();
+    this.activeHabitat = target;
+
+    const existing = this.inactiveZones[target];
+    if (existing) {
+      delete this.inactiveZones[target];
+      this.restoreZoneState(existing);
+    } else {
+      this.populateZoneWorld(target);
+    }
+
+    if (target === 'BEACH') {
+      this.achievementStats.maxHabitatTier = Math.max(this.achievementStats.maxHabitatTier, 4);
+    }
+
+    this.resize();
+    soundEngine.playExpandMap();
+    this.spawnNote(
+      WORLD_W * 0.5,
+      110,
+      target === 'TERRARIUM'
+        ? `Modo Terrario · ${this.crabs.length}/${this.getMaxPopulation()} cangrejos`
+        : `Modo Playa · ${this.crabs.length}/${this.getMaxPopulation()} cangrejos`,
+      target === 'TERRARIUM' ? '#FDE68A' : '#67E8F9'
+    );
+    this.evaluateAchievements(true);
+    this.saveGame();
+    this.emitHud();
+    return {
+      ok: true,
+      message: target === 'TERRARIUM' ? 'Cambiaste al Terrario.' : 'Cambiaste a la Playa.',
+    };
+  }
+
   private isTerrariumMode(): boolean {
-    return this.habitatTier < 4;
+    return this.activeHabitat === 'TERRARIUM';
+  }
+
+  public getMaxPopulationFor(mode: HabitatMode, mapLv?: MapLevel): number {
+    const lv =
+      mapLv ??
+      (mode === this.activeHabitat ? this.mapLevel : (this.inactiveZones[mode]?.mapLevel ?? 1));
+    if (mode === 'TERRARIUM') {
+      // Strictly compact Terrarium capacity: 5 -> 6 -> 7 -> 8
+      return 4 + lv;
+    }
+    // Spacious Beach capacity: starts at 12 (Lv1), scales to 14 -> 16 -> 18 (+2 per tier)
+    return 10 + lv * 2 + (this.habitatTier - 1) * 2;
   }
 
   private getTerrariumPool(): { cx: number; cy: number; rx: number; ry: number } {
@@ -773,13 +1156,10 @@ export class CrabEcosystemEngine {
   private getCurrentBounds(): MapBounds {
     const base = LEVEL_BOUNDS[this.mapLevel];
     if (this.mapLevel === 1) {
-      const shrink = Math.max(0, 4 - this.habitatTier) * 16;
-      return {
-        minX: base.minX - (this.habitatTier - 1) * 14,
-        maxX: base.maxX + (this.habitatTier - 1) * 22,
-        minY: base.minY - (this.habitatTier - 1) * 10,
-        maxY: base.maxY + (this.habitatTier - 1) * 10 + (shrink === 0 ? 12 : 0),
-      };
+      if (this.isTerrariumMode()) {
+        return { minX: 295, maxX: 865, minY: 192, maxY: 542 };
+      }
+      return { minX: 235, maxX: 965, minY: 162, maxY: 572 };
     }
     if (!this.isTerrariumMode() && this.mapLevel === 4) {
       return { minX: 48, maxX: 1232, minY: 54, maxY: 672 };
@@ -824,7 +1204,9 @@ export class CrabEcosystemEngine {
   private computePassiveCycleNacar(): number {
     let sum = 0;
     const mult = this.getNacarMultiplier();
-    for (const c of this.crabs) {
+    const otherMode: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    const allCrabs = [...this.crabs, ...(this.inactiveZones[otherMode]?.crabs ?? [])];
+    for (const c of allCrabs) {
       if (c.health <= 12) continue;
       const guide = SPECIES_GUIDE[c.species];
       const happyMult = 0.65 + (c.happiness / 100) * 0.65;
@@ -849,6 +1231,7 @@ export class CrabEcosystemEngine {
       `${info.story} (+${pearlGain} Perlas por descubrimiento).`,
       species
     );
+    this.evaluateAchievements(true);
     this.emitHud();
   }
 
@@ -866,7 +1249,9 @@ export class CrabEcosystemEngine {
     const base = CRAB_NAMES_ES[this.nameCounter % CRAB_NAMES_ES.length];
     const cycle = Math.floor(this.nameCounter / CRAB_NAMES_ES.length);
     this.nameCounter++;
-    const taken = new Set(this.crabs.map((c) => c.name));
+    const otherMode: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    const allCrabs = [...this.crabs, ...(this.inactiveZones[otherMode]?.crabs ?? [])];
+    const taken = new Set(allCrabs.map((c) => c.name));
     if (cycle === 0 && !taken.has(base)) return base;
     const suffixes = ['II', 'III', 'IV', 'V', 'VI', 'VII'];
     for (const s of suffixes) {
@@ -888,6 +1273,7 @@ export class CrabEcosystemEngine {
     const b = this.getCurrentBounds();
     const favPool = SPECIES_FAVORITE_FOODS[species];
     const heading = randRange(-Math.PI, Math.PI);
+    const depth = this.getWaterDepth(x, y);
     return {
       id: uid('crb'),
       name,
@@ -909,8 +1295,8 @@ export class CrabEcosystemEngine {
       calcium: randRange(60, 88),
       health: 96,
       happiness: randRange(72, 86),
-      waterDepth: this.getWaterDepth(x, y),
-      wasInWater: this.getWaterDepth(x, y) > 0,
+      waterDepth: depth,
+      wasInWater: depth > 0,
       softShellTimer: 0,
       moltProgress: 0,
       behavior: 'FORAGING',
@@ -951,6 +1337,14 @@ export class CrabEcosystemEngine {
       alertCooldown: randRange(4, 12),
       stepAccum: 0,
       stepSide: 1,
+      customGlaze: null,
+      customAccessory: 'NONE',
+      customAura: 'NONE',
+      submersion: depth > 0 ? clamp(0.35 + depth * 0.65, 0.35, 1) : 0,
+      wetTimer: depth > 0 ? 4 : 0,
+      swimPhase: randRange(0, Math.PI * 2),
+      waterPitch: 0,
+      entrySplashCd: 0,
     };
   }
 
@@ -1120,7 +1514,7 @@ export class CrabEcosystemEngine {
         2: ['#4E4940', '#7B7261', '#B6AA92'],
         3: ['#433C2B', '#6B6345', '#A99C72'],
       };
-      const basePal = palettes[this.habitatTier as 1 | 2 | 3];
+      const basePal = palettes[Math.min(3, this.habitatTier) as 1 | 2 | 3];
       const seaPal = SEASON_INFO[season].terrainPalette;
       const leftSoil = lerpHex(basePal[0], seaPal[0], 0.32);
       const midSoil = lerpHex(basePal[1], seaPal[1], 0.35);
@@ -1333,6 +1727,7 @@ export class CrabEcosystemEngine {
 
   public setPaused(paused: boolean) {
     this.paused = paused;
+    soundEngine.setAmbienceActive(!paused);
     if (!paused) {
       this.lastTimestamp = performance.now();
     }
@@ -1355,6 +1750,13 @@ export class CrabEcosystemEngine {
         for (let s = 0; s < this.timeScale && !this.paused; s++) {
           this.update(dt);
         }
+        soundEngine.updateAmbience(dt, {
+          weather: this.weather,
+          tidePhase: this.getTidePhase(),
+          tideLevel: this.tideLevel,
+          timeOfDay: this.timeOfDay,
+          isTerrarium: this.isTerrariumMode(),
+        });
       }
       if (this.locatePing) {
         this.locatePing.life -= dt;
@@ -1367,6 +1769,7 @@ export class CrabEcosystemEngine {
   }
 
   public destroy() {
+    soundEngine.setAmbienceActive(false);
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -1382,11 +1785,46 @@ export class CrabEcosystemEngine {
     this.canvas.width = Math.max(1, Math.floor(cssW * this.dpr));
     this.canvas.height = Math.max(1, Math.floor(cssH * this.dpr));
 
+    const b = this.getCurrentBounds();
+    const boundsW = Math.max(200, b.maxX - b.minX);
+    const boundsH = Math.max(180, b.maxY - b.minY);
+    const boundsCenterX = (b.minX + b.maxX) * 0.5;
+    const boundsCenterY = (b.minY + b.maxY) * 0.5 + (this.isTerrariumMode() ? 10 : 0);
+
     const scaleX = cssW / WORLD_W;
     const scaleY = cssH / WORLD_H;
-    this.viewScale = Math.max(scaleX, scaleY);
-    this.viewOffsetX = (cssW - WORLD_W * this.viewScale) * 0.5;
-    this.viewOffsetY = (cssH - WORLD_H * this.viewScale) * 0.5;
+    const coverScale = Math.max(scaleX, scaleY);
+
+    const isNarrow = cssW < 768;
+    const isShort = cssH < 540;
+    const padX = isNarrow ? 16 : 36;
+    const topReserve = isNarrow ? 82 : isShort ? 54 : 62;
+    const bottomReserve = isNarrow ? 72 : isShort ? 56 : 64;
+    const usableW = Math.max(180, cssW - padX);
+    const usableH = Math.max(160, cssH - topReserve - bottomReserve);
+    const fitBoundsScale = Math.min(usableW / (boundsW + 24), usableH / (boundsH + 34));
+
+    // On portrait, narrow, or compact landscape phones, ensure the entire active habitat fits cleanly
+    if (isNarrow || isShort || coverScale * boundsW > cssW * 0.96 || coverScale * boundsH > cssH * 0.88) {
+      this.viewScale = Math.min(coverScale, fitBoundsScale);
+      if (fitBoundsScale > coverScale && isNarrow) {
+        this.viewScale = fitBoundsScale;
+      }
+      const playableCenterY = topReserve + usableH * 0.5;
+      this.viewOffsetX = cssW * 0.5 - boundsCenterX * this.viewScale;
+      this.viewOffsetY = playableCenterY - boundsCenterY * this.viewScale;
+    } else {
+      this.viewScale = coverScale;
+      this.viewOffsetX = (cssW - WORLD_W * this.viewScale) * 0.5;
+      this.viewOffsetY = (cssH - WORLD_H * this.viewScale) * 0.5;
+    }
+  }
+
+  private getHitToleranceMultiplier(): number {
+    if (!this.isTouchDevice && this.viewScale >= 0.85) return 1;
+    const scaleComp = 0.88 / Math.max(0.28, this.viewScale);
+    const touchBoost = this.isTouchDevice ? 1.18 : 1;
+    return clamp(Math.max(1, scaleComp * touchBoost), 1, 2.4);
   }
 
   public screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
@@ -1502,12 +1940,10 @@ export class CrabEcosystemEngine {
     c.z = 0;
     this.selectedId = c.id;
     this.selectedType = 'CRAB';
-    const mood = PERSONALITY_INFO[c.personality].carryMood + (c.bond >= 40 ? 6 : 0);
-    if (mood < 0) {
-      this.setEmote(c, 'ALERT', 1.6);
-      c.stress = clamp(c.stress + 18, 0, 100);
-    } else if (mood >= 8) {
-      this.setEmote(c, 'NOTE', 1.6);
+    if (c.bond >= 35 || c.personality === 'JUGUETON') {
+      this.setEmote(c, 'HEART', 1.4);
+    } else {
+      this.setEmote(c, 'NOTE', 1.2);
     }
     soundEngine.playDropFood();
   }
@@ -1519,29 +1955,38 @@ export class CrabEcosystemEngine {
     const b = this.getCurrentBounds();
     c.x = clamp(c.x, b.minX + 14, b.maxX - 14);
     c.y = clamp(c.y, b.minY + 14, b.maxY - 14);
-    // Fling velocity from the pointer motion; crab drops from hand height and bounces
-    const fling = Math.min(1, 260 / Math.max(1, Math.hypot(this.pointerVX, this.pointerVY)));
-    c.vx = this.pointerVX * 0.35 * fling;
-    c.vy = this.pointerVY * 0.35 * fling;
+    // Fling velocity from the pointer motion; crab drops gently and settles
+    const fling = Math.min(1, 220 / Math.max(1, Math.hypot(this.pointerVX, this.pointerVY)));
+    c.vx = this.pointerVX * 0.28 * fling;
+    c.vy = this.pointerVY * 0.28 * fling;
     c.vz = 0;
     c.behavior = 'FORAGING';
-    c.behaviorTimer = randRange(1.5, 3);
-    c.pauseTimer = 0.6;
+    c.behaviorTimer = randRange(2.0, 3.6);
+    c.pauseTimer = 0.7;
     c.targetX = c.x;
     c.targetY = c.y;
     c.stats.timesCarried++;
     this.counters.carried++;
 
-    const mood = PERSONALITY_INFO[c.personality].carryMood + (c.bond >= 40 ? 6 : 0);
+    const mood = Math.max(0, PERSONALITY_INFO[c.personality].carryMood + (c.bond >= 30 ? 6 : 2));
     c.happiness = clamp(c.happiness + mood, 0, 100);
-    if (mood >= 0) this.gainBond(c, 1.5);
-    else this.gainBond(c, -1);
+    c.stress = clamp(c.stress - 12, 0, 100);
+    this.gainBond(c, 2);
 
-    if (this.getWaterDepth(c.x, c.y) > 0) {
-      this.spawnWaterRipple(c.x, c.y, 34, 0.85);
-      this.spawnWaterSplash(c.x, c.y, 9);
+    const dropDepth = this.getWaterDepth(c.x, c.y);
+    if (dropDepth > 0) {
+      c.vx *= 0.45;
+      c.vy *= 0.45;
+      c.waterDepth = dropDepth;
+      c.wasInWater = true;
+      c.submersion = clamp(0.45 + dropDepth * 0.55, 0.45, 1);
+      c.wetTimer = 6.5;
+      c.waterPitch = 0.34;
+      this.spawnWaterRipple(c.x, c.y, 40, 0.9);
+      this.spawnWaterRipple(c.x, c.y, 24, 0.65);
+      this.spawnWaterSplash(c.x, c.y, 12);
       soundEngine.playWaterSplash();
-      c.hydration = clamp(c.hydration + 22, 0, 100);
+      c.hydration = clamp(c.hydration + 24, 0, 100);
       this.progressQuest('CARRY', 1);
       this.spawnNote(c.x, c.y - 30, `¡${c.name} chapotea! +Humedad`, '#93C5FD');
     } else {
@@ -1553,24 +1998,36 @@ export class CrabEcosystemEngine {
   private careForCrab(crab: Crab) {
     if (this.isBurrowedBehavior(crab) || crab.behavior === 'CARRIED') return;
     if (crab.careCooldown > 0) {
-      soundEngine.playWarnTap();
-      this.spawnNote(crab.x, crab.y - 24, `${crab.name} ya está limpio (${Math.ceil(crab.careCooldown)}s)`, '#FDE68A');
+      if (crab.careCooldown <= 7.5) {
+        crab.happiness = clamp(crab.happiness + 4, 0, 100);
+        crab.stress = 0;
+        crab.careCooldown = Math.max(crab.careCooldown, 7.5);
+        crab.stats.timesPetted++;
+        soundEngine.playDropFood();
+        this.setEmote(crab, 'HEART', 1.6);
+        this.gainBond(crab, 2);
+        this.spawnNote(crab.x, crab.y - 24, `♥ Caricia a ${crab.name}`, '#FDA4AF');
+        this.spawnSandBurst(crab.x, crab.y, 4, '#FDA4AF');
+      } else {
+        this.setEmote(crab, 'HEART', 1.2);
+        this.spawnNote(crab.x, crab.y - 24, `${crab.name} está a gusto contigo ♥`, '#FDA4AF');
+      }
       return;
     }
-    crab.hydration = clamp(crab.hydration + 16, 0, 100);
-    crab.health = clamp(crab.health + 8, 0, 100);
-    crab.happiness = clamp(crab.happiness + 12, 0, 100);
-    crab.stress = clamp(crab.stress - 25, 0, 100);
-    crab.careCooldown = 14;
+    crab.hydration = clamp(crab.hydration + 18, 0, 100);
+    crab.health = clamp(crab.health + 10, 0, 100);
+    crab.happiness = clamp(crab.happiness + 14, 0, 100);
+    crab.stress = 0;
+    crab.careCooldown = 10;
     crab.stats.timesPetted++;
     this.counters.petted++;
     const gain = this.grantNacar(3);
     soundEngine.playDiscovery();
-    this.setEmote(crab, 'HEART', 1.8);
-    this.gainBond(crab, 6);
+    this.setEmote(crab, 'HEART', 2.0);
+    this.gainBond(crab, 7);
     this.progressQuest('PET', 1);
     this.spawnNote(crab.x, crab.y - 26, `${crab.name} cuidado (+${gain} nácar · +vínculo)`, '#86EFAC');
-    this.spawnSandBurst(crab.x, crab.y, 7, '#93C5FD');
+    this.spawnSandBurst(crab.x, crab.y, 7, '#FDA4AF');
   }
 
   public selectCrab(id: string) {
@@ -1624,6 +2081,466 @@ export class CrabEcosystemEngine {
     this.emitHud();
   }
 
+  public offerFavoriteTreatToSelected(): { ok: boolean; message: string } {
+    if (this.paused || this.selectedType !== 'CRAB' || !this.selectedId) {
+      return { ok: false, message: 'No hay cangrejo seleccionado.' };
+    }
+    const crab = this.crabs.find((c) => c.id === this.selectedId);
+    if (!crab || this.isBurrowedBehavior(crab)) {
+      return { ok: false, message: 'El cangrejo está bajo tierra.' };
+    }
+    const info = FOOD_LABELS[crab.favoriteFood];
+    if (this.nacar < info.cost) {
+      soundEngine.playWarnTap();
+      this.spawnNote(crab.x, crab.y - 24, `Necesitas ${info.cost} nácar`, '#FCA5A5');
+      return { ok: false, message: `Necesitas ${info.cost} nácar.` };
+    }
+    this.nacar -= info.cost;
+    const b = this.getCurrentBounds();
+    const fx = clamp(crab.x + Math.cos(crab.heading) * 18, b.minX + 18, b.maxX - 18);
+    const fy = clamp(crab.y + Math.sin(crab.heading) * 18, b.minY + 18, b.maxY - 18);
+    this.foodItems.push({
+      id: uid('fd'),
+      x: fx,
+      y: fy,
+      kind: crab.favoriteFood,
+      amount: 1,
+      age: 0,
+      byPlayer: true,
+    });
+    if (crab.behavior === 'NAPPING' || crab.behavior === 'WAVING') {
+      crab.behavior = 'FORAGING';
+    }
+    crab.targetX = fx;
+    crab.targetY = fy;
+    crab.pauseTimer = 0;
+    crab.happiness = clamp(crab.happiness + 10, 0, 100);
+    this.counters.fed++;
+    soundEngine.playDropFood();
+    this.setEmote(crab, 'STAR', 2.0);
+    this.gainBond(crab, 4);
+    this.spawnSandBurst(fx, fy, 6, '#FDE68A');
+    this.spawnNote(crab.x, crab.y - 28, `¡${info.label} para ${crab.name}! ♥`, '#FDE68A');
+    this.emitHud();
+    return { ok: true, message: `${crab.name} disfrutará su comida favorita.` };
+  }
+
+  public callSelectedCrab() {
+    if (this.paused || this.selectedType !== 'CRAB' || !this.selectedId) return;
+    const crab = this.crabs.find((c) => c.id === this.selectedId);
+    if (!crab) return;
+    this.locatePing = { x: crab.x, y: crab.y, life: 1.8 };
+    this.sandTapRipples.push({ x: crab.x, y: crab.y, life: 0, maxLife: 0.75, color: '#FDE68A' });
+    soundEngine.playDropFood();
+    if (!this.isBurrowedBehavior(crab) && crab.behavior !== 'CARRIED') {
+      if (crab.behavior === 'NAPPING') crab.behavior = 'FORAGING';
+      crab.pauseTimer = 0;
+      crab.wavePhase = 0;
+      if (crab.species === 'FIDDLER' && crab.sex === 'M' && crab.behavior === 'FORAGING') {
+        crab.behavior = 'WAVING';
+        crab.behaviorTimer = 2.0;
+      }
+      this.setEmote(crab, crab.bond >= 40 ? 'HEART' : 'NOTE', 1.8);
+      this.spawnNote(crab.x, crab.y - 26, `¡Aquí está ${crab.name}!`, '#FDE68A');
+    }
+    this.emitHud();
+  }
+
+  public customizeCrab(
+    id: string,
+    patch: { glaze?: string | null; accessory?: CrabAccessory; aura?: CrabAura }
+  ): { ok: boolean; message: string } {
+    const otherMode: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    const inActive = this.crabs.find((c) => c.id === id);
+    const crab = inActive ?? this.inactiveZones[otherMode]?.crabs.find((c) => c.id === id);
+    if (!crab) return { ok: false, message: 'Cangrejo no encontrado.' };
+
+    if (patch.glaze !== undefined) {
+      const glazeId = getGlazeIdByHex(patch.glaze);
+      if (!this.unlockedGlazes.has(glazeId)) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: 'Desbloquea este matiz abriendo cofres de estilo.' };
+      }
+      crab.customGlaze = patch.glaze;
+    }
+    if (patch.accessory !== undefined) {
+      if (!this.unlockedAccessories.has(patch.accessory)) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: 'Desbloquea esta prenda abriendo cofres de estilo.' };
+      }
+      crab.customAccessory = patch.accessory;
+    }
+    if (patch.aura !== undefined) {
+      if (!this.unlockedAuras.has(patch.aura)) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: 'Desbloquea esta aura abriendo cofres de estilo.' };
+      }
+      crab.customAura = patch.aura;
+    }
+
+    const sparkleColor =
+      CRAB_AURAS.find((a) => a.id === crab.customAura)?.hex ?? crab.customGlaze ?? '#FDE68A';
+    soundEngine.playCourtshipChime();
+    this.setEmote(crab, 'STAR', 1.8);
+    if (inActive && !this.isBurrowedBehavior(crab)) {
+      this.spawnSandBurst(crab.x, crab.y, 10, sparkleColor);
+    }
+    this.saveGame();
+    this.emitHud();
+    return { ok: true, message: `Estilo actualizado en ${crab.name}.` };
+  }
+
+  public openSkinChest(payment: 'FREE' | 'NACAR' | 'PERLAS' = 'FREE'): {
+    ok: boolean;
+    message: string;
+    reward?: ChestReward;
+  } {
+    const CHEST_NACAR_COST = 55;
+    const CHEST_PEARLS_COST = 5;
+
+    if (payment === 'FREE') {
+      if (this.chestsAvailable <= 0) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: 'No te quedan cofres gratis.' };
+      }
+      this.chestsAvailable--;
+    } else if (payment === 'NACAR') {
+      if (this.nacar < CHEST_NACAR_COST) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${CHEST_NACAR_COST} nácar para abrir un cofre.` };
+      }
+      this.nacar -= CHEST_NACAR_COST;
+    } else {
+      if (this.pearls < CHEST_PEARLS_COST) {
+        soundEngine.playWarnTap();
+        return { ok: false, message: `Necesitas ${CHEST_PEARLS_COST} Perlas para abrir un cofre.` };
+      }
+      this.pearls -= CHEST_PEARLS_COST;
+    }
+
+    interface PoolCandidate {
+      category: Exclude<ChestItemCategory, 'JACKPOT' | 'TERRARIUM'>;
+      itemId: string;
+      title: string;
+      subtitle: string;
+      rarity: CosmeticRarity;
+      accentHex: string;
+    }
+
+    const lockedPool: PoolCandidate[] = [];
+
+    for (const g of CRAB_GLAZES) {
+      if (g.id !== 'NATURAL' && !this.unlockedGlazes.has(g.id)) {
+        lockedPool.push({
+          category: 'GLAZE',
+          itemId: g.id,
+          title: g.label,
+          subtitle: 'Matiz nacarado para cangrejos',
+          rarity: g.rarity,
+          accentHex: g.hex ?? '#FDE68A',
+        });
+      }
+    }
+    for (const acc of CRAB_ACCESSORIES) {
+      if (acc.id !== 'NONE' && !this.unlockedAccessories.has(acc.id)) {
+        lockedPool.push({
+          category: 'ACCESSORY',
+          itemId: acc.id,
+          title: acc.label,
+          subtitle: acc.desc,
+          rarity: acc.rarity,
+          accentHex: acc.accentHex,
+        });
+      }
+    }
+    for (const aura of CRAB_AURAS) {
+      if (aura.id !== 'NONE' && !this.unlockedAuras.has(aura.id)) {
+        lockedPool.push({
+          category: 'AURA',
+          itemId: aura.id,
+          title: aura.label,
+          subtitle: 'Aura mística para cangrejos',
+          rarity: aura.rarity,
+          accentHex: aura.hex ?? '#67E8F9',
+        });
+      }
+    }
+
+    let reward: ChestReward;
+    if (lockedPool.length === 0) {
+      const bonusNacar = this.grantNacar(18);
+      const bonusPearls = this.grantPearls(4);
+      reward = {
+        id: uid('rew'),
+        category: 'JACKPOT',
+        itemId: 'ALL_UNLOCKED',
+        title: 'Tesoro del Santuario',
+        subtitle: '¡Ya tienes todas las pieles, ropas y auras! Recibes un botín dorado.',
+        rarity: 'LEGENDARIO',
+        accentHex: '#FDE68A',
+        isDuplicate: true,
+        bonusPearls,
+        bonusNacar,
+      };
+      this.recordLog('TESORO', 'Cofre dorado completo', `Todas las pieles ya estaban desbloqueadas (+${bonusNacar} nácar, +${bonusPearls} Perlas).`);
+    } else {
+      const totalWeight = lockedPool.reduce((acc, item) => acc + RARITY_META[item.rarity].weight, 0);
+      let roll = Math.random() * totalWeight;
+      let chosen = lockedPool[0];
+      for (const item of lockedPool) {
+        roll -= RARITY_META[item.rarity].weight;
+        if (roll <= 0) {
+          chosen = item;
+          break;
+        }
+      }
+
+      if (chosen.category === 'GLAZE') this.unlockedGlazes.add(chosen.itemId);
+      else if (chosen.category === 'ACCESSORY') this.unlockedAccessories.add(chosen.itemId as CrabAccessory);
+      else if (chosen.category === 'AURA') this.unlockedAuras.add(chosen.itemId as CrabAura);
+
+      const bonusNacar = this.grantNacar(4);
+      reward = {
+        id: uid('rew'),
+        category: chosen.category,
+        itemId: chosen.itemId,
+        title: chosen.title,
+        subtitle: chosen.subtitle,
+        rarity: chosen.rarity,
+        accentHex: chosen.accentHex,
+        isDuplicate: false,
+        bonusPearls: 0,
+        bonusNacar,
+      };
+      this.recordLog(
+        'TESORO',
+        `Cofre abierto: ${chosen.title}`,
+        `Nuevo objeto (${RARITY_META[chosen.rarity].label}) añadido a tu Inventario.`
+      );
+    }
+
+    this.pendingChestReward = reward;
+    soundEngine.playChestOpen();
+    this.saveGame();
+    this.emitHud();
+    return { ok: true, message: `¡Obtuviste ${reward.title}!`, reward };
+  }
+
+  public dismissChestReward() {
+    this.pendingChestReward = null;
+    this.emitHud();
+  }
+
+  public applyChestRewardNow(): { ok: boolean; message: string } {
+    const reward = this.pendingChestReward;
+    if (!reward) return { ok: false, message: 'No hay recompensa pendiente.' };
+
+    if (reward.category === 'TERRARIUM') {
+      const res = this.selectTerrariumStyle(reward.itemId as TerrariumStyleId);
+      this.pendingChestReward = null;
+      this.emitHud();
+      return res;
+    }
+
+    if (reward.category === 'GLAZE' || reward.category === 'ACCESSORY' || reward.category === 'AURA') {
+      const targetCrab =
+        (this.selectedType === 'CRAB' && this.selectedId
+          ? this.crabs.find((c) => c.id === this.selectedId)
+          : undefined) ?? this.crabs[0];
+      if (!targetCrab) {
+        this.pendingChestReward = null;
+        this.emitHud();
+        return { ok: false, message: 'No hay cangrejo disponible para equipar.' };
+      }
+      this.selectedType = 'CRAB';
+      this.selectedId = targetCrab.id;
+      if (reward.category === 'GLAZE') {
+        const hex = CRAB_GLAZES.find((g) => g.id === reward.itemId)?.hex ?? null;
+        this.customizeCrab(targetCrab.id, { glaze: hex });
+      } else if (reward.category === 'ACCESSORY') {
+        this.customizeCrab(targetCrab.id, { accessory: reward.itemId as CrabAccessory });
+      } else if (reward.category === 'AURA') {
+        this.customizeCrab(targetCrab.id, { aura: reward.itemId as CrabAura });
+      }
+      this.pendingChestReward = null;
+      this.emitHud();
+      return { ok: true, message: `Equipado en ${targetCrab.name}.` };
+    }
+
+    this.pendingChestReward = null;
+    this.emitHud();
+    return { ok: true, message: 'Recompensa recogida.' };
+  }
+
+  public transferCrabToHabitat(crabId: string, destination: HabitatMode): { ok: boolean; message: string } {
+    const source: HabitatMode = destination === 'BEACH' ? 'TERRARIUM' : 'BEACH';
+    const destLabel = destination === 'TERRARIUM' ? 'Terrario' : 'Playa';
+    const sourceLabel = source === 'TERRARIUM' ? 'Terrario' : 'Playa';
+
+    const sourceIsActive = this.activeHabitat === source;
+    const sourceCrabs = sourceIsActive ? this.crabs : this.inactiveZones[source]?.crabs;
+    const destCrabs = this.activeHabitat === destination ? this.crabs : this.inactiveZones[destination]?.crabs;
+
+    if (!sourceCrabs || !destCrabs) {
+      return { ok: false, message: 'Zona de hábitat no disponible todavía.' };
+    }
+
+    const idx = sourceCrabs.findIndex((c) => c.id === crabId);
+    if (idx === -1) {
+      soundEngine.playWarnTap();
+      return { ok: false, message: `Ese cangrejo ya no está en ${sourceLabel}.` };
+    }
+
+    const crab = sourceCrabs[idx];
+    if (crab.behavior === 'BURROWED_MOLTING') {
+      soundEngine.playWarnTap();
+      return { ok: false, message: `${crab.name} está mudando bajo tierra; espera a que salga.` };
+    }
+    if (sourceCrabs.length <= 1) {
+      soundEngine.playWarnTap();
+      return { ok: false, message: `Deja al menos 1 cangrejo en ${sourceLabel}.` };
+    }
+
+    const destMax = this.getMaxPopulationFor(destination);
+    if (destCrabs.length >= destMax) {
+      soundEngine.playWarnTap();
+      return {
+        ok: false,
+        message: `${destLabel} lleno (${destCrabs.length}/${destMax}). Expande el recinto o traslada otro primero.`,
+      };
+    }
+
+    // Cleanly detach burrow, courtship, spar, carry & selection references in source zone
+    if (sourceIsActive) {
+      if (crab.burrowId) {
+        const br = this.burrows.find((b) => b.id === crab.burrowId);
+        if (br) {
+          br.crabId = null;
+          if (br.kind === 'TRAPPED' || br.kind === 'REST') br.kind = 'ABANDONED';
+        }
+        crab.burrowId = null;
+      }
+      if (crab.sparPartnerId) this.endSpar(crab);
+      if (crab.courtshipPartnerId) this.cancelCourtship(crab);
+      if (this.carriedCrabId === crab.id) this.carriedCrabId = null;
+      if (this.selectedType === 'CRAB' && this.selectedId === crab.id) {
+        this.selectedType = null;
+        this.selectedId = null;
+      }
+    } else {
+      const z = this.inactiveZones[source]!;
+      if (crab.burrowId) {
+        const br = z.burrows.find((b) => b.id === crab.burrowId);
+        if (br) {
+          br.crabId = null;
+          if (br.kind === 'TRAPPED' || br.kind === 'REST') br.kind = 'ABANDONED';
+        }
+        crab.burrowId = null;
+      }
+      if (crab.courtshipPartnerId) {
+        const partner = z.crabs.find((o) => o.id === crab.courtshipPartnerId);
+        if (partner) {
+          partner.courtshipPartnerId = null;
+          partner.courtshipRole = null;
+          partner.courtshipProgress = 0;
+          if (partner.behavior === 'COURTING') partner.behavior = 'FORAGING';
+        }
+      }
+    }
+
+    sourceCrabs.splice(idx, 1);
+
+    let spawnX = 480;
+    let spawnY = 360;
+    if (this.activeHabitat === destination) {
+      const b = this.getCurrentBounds();
+      spawnX = (b.minX + b.maxX) * 0.45;
+      spawnY = (b.minY + b.maxY) * 0.5;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const tx = randRange(b.minX + 36, b.maxX - 95);
+        const ty = randRange(b.minY + 36, b.maxY - 40);
+        if (this.isValidLand(tx, ty)) {
+          spawnX = tx;
+          spawnY = ty;
+          break;
+        }
+      }
+    } else {
+      const destLv = this.inactiveZones[destination]?.mapLevel ?? 1;
+      const destB = destination === 'TERRARIUM' && destLv === 1
+        ? { minX: 295, maxX: 865, minY: 192, maxY: 542 }
+        : destination === 'BEACH' && destLv === 1
+        ? { minX: 235, maxX: 965, minY: 162, maxY: 572 }
+        : LEVEL_BOUNDS[destLv];
+      spawnX = randRange(destB.minX + 42, destB.maxX - 110);
+      spawnY = randRange(destB.minY + 42, destB.maxY - 48);
+    }
+
+    const arrived: Crab = {
+      ...crab,
+      x: spawnX,
+      y: spawnY,
+      vx: 0,
+      vy: 0,
+      z: 0,
+      vz: 0,
+      behavior: 'FORAGING',
+      behaviorTimer: 2.5,
+      burrowId: null,
+      sparPartnerId: null,
+      courtshipPartnerId: null,
+      courtshipRole: null,
+      courtshipProgress: 0,
+      hydration: Math.max(55, crab.hydration),
+      health: Math.max(50, crab.health),
+      targetX: spawnX,
+      targetY: spawnY,
+      emote: 'HEART',
+      emoteTimer: 2.2,
+      submersion: 0,
+      waterPitch: 0,
+    };
+
+    destCrabs.push(arrived);
+    if (this.activeHabitat === destination) {
+      this.selectedType = 'CRAB';
+      this.selectedId = arrived.id;
+      this.locatePing = { x: spawnX, y: spawnY, life: 1.5 };
+      this.spawnSandBurst(spawnX, spawnY, 10, '#86EFAC');
+      this.spawnNote(spawnX, spawnY - 24, `¡${arrived.name} llegó a ${destLabel}!`, '#86EFAC');
+    } else {
+      this.spawnNote(crab.x, crab.y - 20, `${crab.name} enviado a ${destLabel}`, '#67E8F9');
+    }
+
+    soundEngine.playCourtshipChime();
+    this.saveGame();
+    this.emitHud();
+    return { ok: true, message: `${arrived.name} trasladado a ${destLabel}.` };
+  }
+
+  public storeCrabInInventory(crabId: string): { ok: boolean; message: string } {
+    const dest: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    return this.transferCrabToHabitat(crabId, dest);
+  }
+
+  public deployCrabFromInventory(crabId: string): { ok: boolean; message: string } {
+    return this.transferCrabToHabitat(crabId, this.activeHabitat);
+  }
+
+  public selectTerrariumStyle(styleId: TerrariumStyleId, switchToTerrarium = true): { ok: boolean; message: string } {
+    this.unlockedTerrariums.add(styleId);
+    this.activeTerrariumStyle = styleId;
+    const info = TERRARIUM_STYLES[styleId];
+    if (switchToTerrarium && this.activeHabitat !== 'TERRARIUM') {
+      this.switchHabitatMode('TERRARIUM');
+    }
+    soundEngine.playExpandMap();
+    this.spawnNote(WORLD_W * 0.5, 115, `Terrario activo: ${info.name}`, info.accentHex);
+    this.saveGame();
+    this.emitHud();
+    return { ok: true, message: `Terrario cambiado a ${info.name}.` };
+  }
+
   public digSelectedBurrow() {
     if (this.paused || this.selectedType !== 'BURROW' || !this.selectedId) return;
     const b = this.burrows.find((br) => br.id === this.selectedId);
@@ -1633,6 +2550,7 @@ export class CrabEcosystemEngine {
   }
 
   public handleSecondaryPointerDown(clientX: number, clientY: number) {
+    soundEngine.unlock();
     if (this.paused) return;
     const p = this.screenToWorld(clientX, clientY);
     this.guideAt(p.x, p.y);
@@ -1651,6 +2569,7 @@ export class CrabEcosystemEngine {
   }
 
   public handlePointerDown(clientX: number, clientY: number, pointerType?: string) {
+    soundEngine.unlock();
     if (this.paused) return;
     if (pointerType === 'touch') this.isTouchDevice = true;
     this.pointerDown = true;
@@ -1667,12 +2586,14 @@ export class CrabEcosystemEngine {
       return;
     }
 
+    const hitMult = this.getHitToleranceMultiplier();
+
     // Active click-to-scare counterplay against aerial predators
     if (this.predator.active && this.predator.state !== 'LEAVING') {
       const birdVisualY = this.predator.y - this.predator.diveAltitude * 78;
       const hitBird =
-        dist(p.x, p.y, this.predator.x, birdVisualY) < 62 ||
-        dist(p.x, p.y, this.predator.x, this.predator.y) < 52;
+        dist(p.x, p.y, this.predator.x, birdVisualY) < 62 * hitMult ||
+        dist(p.x, p.y, this.predator.x, this.predator.y) < 52 * hitMult;
       const targetCrab = this.predator.targetCrabId
         ? this.crabs.find((c) => c.id === this.predator.targetCrabId)
         : null;
@@ -1680,7 +2601,7 @@ export class CrabEcosystemEngine {
         targetCrab &&
         this.activeTool !== 'PLANT' &&
         (this.predator.state === 'CIRCLING' || this.predator.state === 'DIVING') &&
-        dist(p.x, p.y, targetCrab.x, targetCrab.y) < 42;
+        dist(p.x, p.y, targetCrab.x, targetCrab.y) < 42 * hitMult;
 
       if (hitBird || hitTargetZone) {
         const wasHunting = this.predator.state === 'CIRCLING' || this.predator.state === 'DIVING';
@@ -1717,7 +2638,7 @@ export class CrabEcosystemEngine {
 
     // Collect floating Play Store-style reward bottles/chests
     for (let i = 0; i < this.rewardBottles.length; i++) {
-      if (dist(p.x, p.y, this.rewardBottles[i].x, this.rewardBottles[i].y) < 32) {
+      if (dist(p.x, p.y, this.rewardBottles[i].x, this.rewardBottles[i].y) < 32 * hitMult) {
         this.collectRewardBottle(i);
         this.updateHoveredHint();
         this.emitHud();
@@ -1811,6 +2732,7 @@ export class CrabEcosystemEngine {
         `${SPECIES_GUIDE[target.species].commonName} desarrolló ${nodeInfo.title}: ${nodeInfo.survivalEffect}`,
         target.species
       );
+      this.evaluateAchievements(true);
       this.emitHud();
       return { ok: true, message: `${target.name} alcanzó ${nodeInfo.title}.` };
     }
@@ -1834,6 +2756,7 @@ export class CrabEcosystemEngine {
       `${SPECIES_GUIDE[target.species].commonName} alcanzó ${nodeInfo.title}: ${nodeInfo.survivalEffect}`,
       target.species
     );
+    this.evaluateAchievements(true);
     this.emitHud();
     return { ok: true, message: `${target.name} evolucionó a ${nodeInfo.title}.` };
   }
@@ -1855,18 +2778,21 @@ export class CrabEcosystemEngine {
     } else {
       this.prestigeCycles++;
     }
+    this.unlockedTerrariums = this.allTerrariumIds();
+    this.chestsAvailable++;
     const pearlBonus = this.grantPearls(15);
 
     soundEngine.playExpandMap();
     this.resetWorld(true, true);
+    this.evaluateAchievements(true);
     const nextInfo = HABITAT_TIERS[this.habitatTier];
     this.spawnNote(
       WORLD_W * 0.5,
       115,
-      `¡Nuevo hábitat: ${nextInfo.name}! Bono ×${this.getNacarMultiplier().toFixed(2)} · +${pearlBonus} Perlas`,
+      `¡Nuevo hábitat: ${nextInfo.name}! Bono ×${this.getNacarMultiplier().toFixed(2)} · +${pearlBonus} Perlas · +1 Cofre`,
       '#FDE68A'
     );
-    return { ok: true, message: `Traslado completado a ${nextInfo.name} (+${pearlBonus} Perlas).` };
+    return { ok: true, message: `Traslado completado a ${nextInfo.name} (+${pearlBonus} Perlas y +1 Cofre).` };
   }
 
   private resolveEvolutionBranch(crab: Crab): Exclude<EvolutionBranch, 'NONE'> {
@@ -1893,6 +2819,7 @@ export class CrabEcosystemEngine {
       this.nacar -= cost;
       this.mapLevel = nextLv;
       this.applyMapExpansionEffects(nextLv);
+      this.resize();
       soundEngine.playExpandMap();
       this.emitHud();
       return { ok: true, message: `${MAP_LEVEL_INFO[nextLv].name} desbloqueado.` };
@@ -2072,9 +2999,13 @@ export class CrabEcosystemEngine {
         message: `Requiere ${HABITAT_TIERS[entry.minHab].name} (Hábitat ${entry.minHab}).`,
       };
     }
-    if (this.crabs.length + 2 > this.getMaxPopulation() + 4) {
+    if (this.crabs.length + 2 > this.getMaxPopulation()) {
       soundEngine.playWarnTap();
-      return { ok: false, message: 'La colonia está llena. Planta mangles o expande el recinto para dar más espacio.' };
+      const zoneName = this.isTerrariumMode() ? 'Terrario' : 'Playa';
+      return {
+        ok: false,
+        message: `${zoneName} lleno (${this.crabs.length}/${this.getMaxPopulation()}). Envía cangrejos entre Terrario y Playa o amplía el recinto.`,
+      };
     }
     if (this.nacar < entry.cost) {
       soundEngine.playWarnTap();
@@ -2105,7 +3036,7 @@ export class CrabEcosystemEngine {
         { id: uid('mng'), x: 148, y: 315, maturity: 0.88, swayOffset: 1.9, leafDropTimer: 11 }
       );
       this.spawnSpeciesPair('MANGROVE_TREE', 180, 220);
-      if (this.habitatTier >= 2 && !this.discoveredSpecies.has('DECORATOR')) {
+      if (this.habitatTier >= 2 && !this.discoveredSpecies.has('DECORATOR') && this.crabs.length + 2 <= this.getMaxPopulation()) {
         this.spawnSpeciesPair('DECORATOR', 740, 420);
       }
       for (let i = 0; i < 4; i++) this.spawnHiddenSpot();
@@ -2118,7 +3049,7 @@ export class CrabEcosystemEngine {
       );
     } else if (level === 4) {
       this.spawnSpeciesPair('BLUE_ESTUARY', 220, 520);
-      if (this.habitatTier >= 3 && !this.discoveredSpecies.has('COCONUT')) {
+      if (this.habitatTier >= 3 && !this.discoveredSpecies.has('COCONUT') && this.crabs.length + 2 <= this.getMaxPopulation()) {
         this.spawnSpeciesPair('COCONUT', 320, 480);
       }
       for (let i = 0; i < 5; i++) this.spawnHiddenSpot();
@@ -2168,8 +3099,9 @@ export class CrabEcosystemEngine {
 
   // ==================== TOOLS & DIRECT ENVIRONMENT INTERACTION ====================
   private performInspect(x: number, y: number) {
+    const hitMult = this.getHitToleranceMultiplier();
     let closestCrab: Crab | null = null;
-    let bestCrabDist = 34;
+    let bestCrabDist = 34 * hitMult;
     for (const c of this.crabs) {
       if (c.behavior === 'BURROWED_REST' || c.behavior === 'BURROWED_MOLTING') continue;
       const d = dist(x, y, c.x, c.y);
@@ -2187,11 +3119,7 @@ export class CrabEcosystemEngine {
       this.pendingGrab = { crabId: closestCrab.id, startX: x, startY: y, wasSelected: alreadySelected };
 
       if (closestCrab.sparPartnerId) {
-        const other = this.crabs.find((o) => o.id === closestCrab!.sparPartnerId);
         this.endSpar(closestCrab);
-        this.spawnNote(closestCrab.x, closestCrab.y - 30, `Separaste a ${closestCrab.name}${other ? ` y ${other.name}` : ''}`, '#86EFAC');
-        soundEngine.playPredatorScare();
-        return;
       }
 
       if (!alreadySelected) {
@@ -2202,17 +3130,19 @@ export class CrabEcosystemEngine {
         }
         if (closestCrab.behavior === 'NAPPING') {
           closestCrab.behavior = 'FORAGING';
-          closestCrab.behaviorTimer = 2;
-          this.setEmote(closestCrab, 'ALERT', 1);
+          closestCrab.behaviorTimer = 2.4;
         }
+        if (closestCrab.z === 0) closestCrab.vz = 58;
+        closestCrab.pauseTimer = 0.7;
         closestCrab.heading = Math.atan2(y - closestCrab.y, x - closestCrab.x) + Math.PI * 0.5;
-        this.spawnNote(closestCrab.x, closestCrab.y - 24, closestCrab.name, '#F7F1E5');
+        this.setEmote(closestCrab, closestCrab.bond >= 30 ? 'HEART' : 'NOTE', 1.4);
+        soundEngine.playDropFood();
       }
       return;
     }
 
     let closestBurrow: Burrow | null = null;
-    let bestBurrowDist = 36;
+    let bestBurrowDist = 36 * hitMult;
     for (const b of this.burrows) {
       const d = dist(x, y, b.x, b.y);
       if (d < bestBurrowDist) {
@@ -2230,7 +3160,7 @@ export class CrabEcosystemEngine {
 
     // Check mangroves (shake canopy for fresh leaves & particles)
     let closestMangrove: MangroveNode | null = null;
-    let bestMangroveDist = 42;
+    let bestMangroveDist = 42 * hitMult;
     for (const m of this.mangroves) {
       const d = dist(x, y, m.x, m.y - 16);
       const dBase = dist(x, y, m.x, m.y);
@@ -2768,19 +3698,14 @@ export class CrabEcosystemEngine {
     }
 
     for (const c of this.crabs) {
-      if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && dist(x, y, c.x, c.y) < 34) {
+      if (c.behavior !== 'BURROWED_REST' && c.behavior !== 'BURROWED_MOLTING' && dist(x, y, c.x, c.y) < 36) {
         const isSel = this.selectedType === 'CRAB' && this.selectedId === c.id;
         this.hoveredHint = {
           x: c.x,
           y: c.y,
-          r: 25,
-          label:
-            c.behavior === 'SPARRING'
-              ? `Clic: separar a ${c.name}`
-              : isSel && c.careCooldown <= 0
-              ? `Clic: cuidar a ${c.name} · Arrastrar: cargar`
-              : `${c.name} · Clic: ver · Arrastrar: cargar`,
-          color: '#86EFAC',
+          r: 26,
+          label: isSel && c.careCooldown <= 0 ? `Cuidar a ${c.name} ♥` : `${c.name} ♥`,
+          color: '#FDA4AF',
         };
         return;
       }
@@ -2865,6 +3790,7 @@ export class CrabEcosystemEngine {
     }
 
     this.excavationsDone++;
+    this.achievementStats.totalExcavations++;
     this.counters.dug++;
     soundEngine.playDig(1);
     this.triggerShake(0.12, 3.2);
@@ -2933,6 +3859,7 @@ export class CrabEcosystemEngine {
           occupant.health = clamp(occupant.health + 18, 0, 100);
           occupant.hydration = clamp(occupant.hydration + 15, 0, 100);
           this.rescuedCount++;
+          this.achievementStats.totalRescues++;
           this.gainBond(occupant, 15);
           this.setEmote(occupant, 'HEART', 2.5);
           const gain = this.grantNacar(Math.round(20 * nacarBonusMult));
@@ -3035,28 +3962,45 @@ export class CrabEcosystemEngine {
           this.spawnNote(spot.x, spot.y - 24, `¡Bolsa freática! +${gain} nácar`, '#93C5FD');
           this.recordLog('TESORO', 'Bolsa de agua freática abierta', `Hidrata naturalmente el sustrato cercano (+${gain} nácar).`);
         } else if (spot.kind === 'LOST_JUVENILE') {
-          const pool: CrabSpecies[] = ['FIDDLER', 'LAND_RED', 'HERMIT'];
-          if (this.mapLevel >= 2) pool.push('GHOST');
-          if (this.mapLevel >= 3) pool.push('MANGROVE_TREE');
-          if (this.mapLevel >= 4) pool.push('BLUE_ESTUARY');
-          if (this.habitatTier >= 2 && this.discoveredSpecies.has('DECORATOR')) pool.push('DECORATOR');
-          const sp = pool[Math.floor(Math.random() * pool.length)];
-          const newborn = this.createCrab(sp, Math.random() > 0.5 ? 'M' : 'F', 'JUVENIL', spot.x, spot.y);
-          newborn.behavior = 'EMERGING';
-          newborn.behaviorTimer = 1.6;
-          newborn.bond = 15;
-          this.setEmote(newborn, 'HEART', 2.5);
-          this.crabs.push(newborn);
-          this.unlockSpecies(sp);
-          const gain = this.grantNacar(Math.round(22 * nacarBonusMult));
-          this.rescuedCount++;
-          this.spawnNote(spot.x, spot.y - 26, `¡Cría hallada: ${newborn.name}! +${gain} nácar`, '#86EFAC');
-          this.recordLog(
-            'RESCATE',
-            `Cría refugiada encontrada: ${newborn.name}`,
-            `Un juvenil de ${SPECIES_GUIDE[sp].commonName} emergió sano de la excavación (+${gain} nácar).`,
-            sp
-          );
+          if (this.crabs.length >= this.getMaxPopulation()) {
+            const gain = this.grantNacar(Math.round(24 * nacarBonusMult));
+            const pearlBonus = this.grantPearls(2);
+            this.spawnNote(
+              spot.x,
+              spot.y - 26,
+              `¡Nido perlífero! Terrario lleno (${this.crabs.length}/${this.getMaxPopulation()}) · +${pearlBonus}P`,
+              '#F9A8D4'
+            );
+            this.recordLog(
+              'TESORO',
+              'Nido perlífero bajo la arena',
+              `El terrario alcanzó su límite (${this.crabs.length}/${this.getMaxPopulation()}). Hallaste +${gain} nácar y +${pearlBonus} Perlas para ampliarlo.`
+            );
+          } else {
+            const pool: CrabSpecies[] = ['FIDDLER', 'LAND_RED', 'HERMIT'];
+            if (this.mapLevel >= 2) pool.push('GHOST');
+            if (this.mapLevel >= 3) pool.push('MANGROVE_TREE');
+            if (this.mapLevel >= 4) pool.push('BLUE_ESTUARY');
+            if (this.habitatTier >= 2 && this.discoveredSpecies.has('DECORATOR')) pool.push('DECORATOR');
+            const sp = pool[Math.floor(Math.random() * pool.length)];
+            const newborn = this.createCrab(sp, Math.random() > 0.5 ? 'M' : 'F', 'JUVENIL', spot.x, spot.y);
+            newborn.behavior = 'EMERGING';
+            newborn.behaviorTimer = 1.6;
+            newborn.bond = 15;
+            this.setEmote(newborn, 'HEART', 2.5);
+            this.crabs.push(newborn);
+            this.unlockSpecies(sp);
+            const gain = this.grantNacar(Math.round(22 * nacarBonusMult));
+            this.rescuedCount++;
+            this.achievementStats.totalRescues++;
+            this.spawnNote(spot.x, spot.y - 26, `¡Cría hallada: ${newborn.name}! +${gain} nácar`, '#86EFAC');
+            this.recordLog(
+              'RESCATE',
+              `Cría refugiada encontrada: ${newborn.name}`,
+              `Un juvenil de ${SPECIES_GUIDE[sp].commonName} emergió sano de la excavación (+${gain} nácar).`,
+              sp
+            );
+          }
         }
         this.hiddenSpots.splice(i, 1);
         return;
@@ -3295,6 +4239,7 @@ export class CrabEcosystemEngine {
     crab.behaviorTimer = 1.6;
 
     this.moltsCompleted++;
+    this.achievementStats.totalMolts++;
     this.progressQuest('MOLT', 1);
     this.setEmote(crab, 'STAR', 2.2);
     if (crab.species === 'HERMIT' && promoted) {
@@ -3349,6 +4294,7 @@ export class CrabEcosystemEngine {
         crab.species
       );
     }
+    this.evaluateAchievements(true);
   }
 
   private spawnHiddenSpot(forceNacar = false) {
@@ -3520,8 +4466,9 @@ export class CrabEcosystemEngine {
     if (bt.kind === 'PEARL_CHEST') {
       const pearls = this.grantPearls(randRange(2, 4.4));
       const nac = this.grantNacar(10);
-      this.spawnNote(bt.x, bt.y - 26, `¡Cofre de la marea! +${pearls} Perlas · +${nac} nácar`, '#F9A8D4');
-      this.recordLog('TESORO', 'Cofre flotante recuperado', `Contenía ${pearls} Perlas y ${nac} nácar.`);
+      this.chestsAvailable++;
+      this.spawnNote(bt.x, bt.y - 26, `¡Cofre de la marea! +1 Cofre · +${pearls} Perlas · +${nac} nácar`, '#F9A8D4');
+      this.recordLog('TESORO', 'Cofre flotante recuperado', `Contenía 1 Cofre de estilo, ${pearls} Perlas y ${nac} nácar.`);
     } else if (this.frenzyTimer <= 0) {
       this.frenzyTimer = 20;
       this.spawnNote(bt.x, bt.y - 26, '¡Elixir de frenesí! Nácar ×2 durante 20s', '#FDE68A');
@@ -3714,8 +4661,15 @@ export class CrabEcosystemEngine {
           ADOPT_COCONUT: 'COCONUT',
         };
         const sp = speciesByItem[itemId];
-        const full = this.crabs.length + 2 > this.getMaxPopulation() + 4;
-        if (full) return { cost: 0, currency: 'NACAR', disabled: true, label: 'Colonia llena · Planta mangles o expande' };
+        const full = this.crabs.length + 2 > this.getMaxPopulation();
+        if (full) {
+          return {
+            cost: 0,
+            currency: 'NACAR',
+            disabled: true,
+            label: `Lleno (${this.crabs.length}/${this.getMaxPopulation()}) · Amplía recinto`,
+          };
+        }
         const owned = sp ? this.crabs.some((c) => c.species === sp) : false;
         return nacarItem(this.getScaledShopCost(base), owned ? 'Añadir más' : 'Adoptar');
       }
@@ -3723,7 +4677,7 @@ export class CrabEcosystemEngine {
   }
 
   public getMaxPopulation(): number {
-    return 9 + this.mangroves.length * 2 + MAP_LEVEL_INFO[this.mapLevel].maxCrabsBonus;
+    return this.getMaxPopulationFor(this.activeHabitat, this.mapLevel);
   }
 
   // ==================== SAVE / LOAD ====================
@@ -3739,6 +4693,8 @@ export class CrabEcosystemEngine {
         weatherTimer: this.weatherTimer,
         mapLevel: this.mapLevel,
         habitatTier: this.habitatTier,
+        activeHabitat: this.activeHabitat,
+        inactiveZones: this.inactiveZones,
         prestigeCycles: this.prestigeCycles,
         evolutionFocus: this.evolutionFocus,
         unlockedEvolutionNodes: Array.from(this.unlockedEvolutionNodes),
@@ -3771,6 +4727,13 @@ export class CrabEcosystemEngine {
         moisture: Array.from(this.moisture),
         oxygen: Array.from(this.oxygen),
         biofilm: Array.from(this.biofilm),
+        chestsAvailable: this.chestsAvailable,
+        unlockedGlazes: Array.from(this.unlockedGlazes),
+        unlockedAccessories: Array.from(this.unlockedAccessories),
+        unlockedAuras: Array.from(this.unlockedAuras),
+        unlockedTerrariums: Array.from(this.unlockedTerrariums),
+        activeTerrariumStyle: this.activeTerrariumStyle,
+        storedCrabs: this.storedCrabs,
       };
       window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
     } catch {
@@ -3786,9 +4749,17 @@ export class CrabEcosystemEngine {
       const d: any = JSON.parse(raw);
       if (!d || d.version !== SAVE_VERSION || !Array.isArray(d.crabs)) return false;
 
-      this.habitatTier = d.habitatTier;
-      this.prestigeCycles = d.prestigeCycles;
+      this.habitatTier = d.habitatTier ?? 1;
+      this.prestigeCycles = d.prestigeCycles ?? 0;
       this.resetWorld(false, true);
+
+      const savedHabitat: HabitatMode =
+        d.activeHabitat === 'BEACH' || d.activeHabitat === 'TERRARIUM'
+          ? d.activeHabitat
+          : this.habitatTier >= 4
+          ? 'BEACH'
+          : 'TERRARIUM';
+      this.activeHabitat = savedHabitat;
 
       this.day = d.day;
       this.timeOfDay = d.timeOfDay;
@@ -3815,15 +4786,102 @@ export class CrabEcosystemEngine {
       this.counters = { ...this.counters, ...d.counters };
       this.quests = Array.isArray(d.quests) ? d.quests : [];
       while (this.quests.length < 3) this.addQuest();
-      this.crabs = d.crabs;
-      this.burrows = d.burrows ?? [];
-      this.hiddenSpots = d.hiddenSpots ?? [];
-      this.foodItems = d.foodItems ?? [];
-      this.tideFinds = d.tideFinds ?? [];
-      this.mangroves = d.mangroves ?? [];
-      this.calciumRocks = d.calciumRocks ?? [];
-      this.decorItems = d.decorItems ?? [];
-      this.moldPatches = d.moldPatches ?? [];
+      this.crabs = d.crabs.map((cr: Crab) => ({
+        ...cr,
+        customGlaze: cr.customGlaze ?? null,
+        customAccessory: cr.customAccessory ?? 'NONE',
+        customAura: cr.customAura ?? 'NONE',
+        submersion: cr.submersion ?? (cr.waterDepth > 0 ? clamp(0.35 + cr.waterDepth * 0.65, 0.35, 1) : 0),
+        wetTimer: cr.wetTimer ?? (cr.waterDepth > 0 ? 4 : 0),
+        swimPhase: cr.swimPhase ?? randRange(0, Math.PI * 2),
+        waterPitch: cr.waterPitch ?? 0,
+        entrySplashCd: 0,
+      }));
+      this.chestsAvailable = typeof d.chestsAvailable === 'number' ? d.chestsAvailable : 2;
+      this.unlockedGlazes = new Set(Array.isArray(d.unlockedGlazes) ? d.unlockedGlazes : ['NATURAL']);
+      this.unlockedGlazes.add('NATURAL');
+      this.unlockedAccessories = new Set(Array.isArray(d.unlockedAccessories) ? d.unlockedAccessories : ['NONE']);
+      this.unlockedAccessories.add('NONE');
+      this.unlockedAuras = new Set(Array.isArray(d.unlockedAuras) ? d.unlockedAuras : ['NONE']);
+      this.unlockedAuras.add('NONE');
+      this.unlockedTerrariums = this.allTerrariumIds();
+      this.activeTerrariumStyle =
+        d.activeTerrariumStyle && this.unlockedTerrariums.has(d.activeTerrariumStyle)
+          ? d.activeTerrariumStyle
+          : 'CLASSIC_WOOD';
+
+      // Restore or initialize inactive zone cleanly
+      const oppositeMode: HabitatMode = savedHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+      if (d.inactiveZones && d.inactiveZones[oppositeMode]) {
+        this.inactiveZones = d.inactiveZones;
+      } else {
+        // Legacy save migration: ensure opposite zone exists and migrate any legacy storedCrabs to Beach
+        const currentBackup = {
+          burrows: d.burrows ?? [],
+          hiddenSpots: d.hiddenSpots ?? [],
+          foodItems: d.foodItems ?? [],
+          tideFinds: d.tideFinds ?? [],
+          mangroves: d.mangroves ?? [],
+          calciumRocks: d.calciumRocks ?? [],
+          decorItems: d.decorItems ?? [],
+          moldPatches: d.moldPatches ?? [],
+          crabs: this.crabs,
+          mapLevel: this.mapLevel,
+        };
+        this.populateZoneWorld(oppositeMode);
+        this.inactiveZones[oppositeMode] = this.captureZoneState();
+
+        // Restore active mode
+        this.activeHabitat = savedHabitat;
+        this.mapLevel = currentBackup.mapLevel;
+        this.crabs = currentBackup.crabs;
+        this.burrows = currentBackup.burrows;
+        this.hiddenSpots = currentBackup.hiddenSpots;
+        this.foodItems = currentBackup.foodItems;
+        this.tideFinds = currentBackup.tideFinds;
+        this.mangroves = currentBackup.mangroves;
+        this.calciumRocks = currentBackup.calciumRocks;
+        this.decorItems = currentBackup.decorItems;
+        this.moldPatches = currentBackup.moldPatches;
+      }
+
+      // Migrate legacy storedCrabs into the Beach zone (or active if Beach)
+      if (Array.isArray(d.storedCrabs) && d.storedCrabs.length > 0) {
+        const beachList =
+          this.activeHabitat === 'BEACH'
+            ? this.crabs
+            : (this.inactiveZones.BEACH?.crabs ?? this.crabs);
+        const beachMax = this.getMaxPopulationFor('BEACH');
+        for (const s of d.storedCrabs as StoredCrab[]) {
+          if (beachList.length >= beachMax) break;
+          beachList.push({
+            ...s.crab,
+            behavior: 'FORAGING',
+            burrowId: null,
+            customGlaze: s.crab.customGlaze ?? null,
+            customAccessory: s.crab.customAccessory ?? 'NONE',
+            customAura: s.crab.customAura ?? 'NONE',
+          });
+        }
+      }
+      this.storedCrabs = [];
+
+      const otherZoneCrabs = this.inactiveZones[oppositeMode]?.crabs ?? [];
+      for (const cr of [...this.crabs, ...otherZoneCrabs]) {
+        if (cr.customGlaze) this.unlockedGlazes.add(getGlazeIdByHex(cr.customGlaze));
+        if (cr.customAccessory && cr.customAccessory !== 'NONE') this.unlockedAccessories.add(cr.customAccessory);
+        if (cr.customAura && cr.customAura !== 'NONE') this.unlockedAuras.add(cr.customAura);
+      }
+
+      this.pendingChestReward = null;
+      this.burrows = d.burrows ?? this.burrows;
+      this.hiddenSpots = d.hiddenSpots ?? this.hiddenSpots;
+      this.foodItems = d.foodItems ?? this.foodItems;
+      this.tideFinds = d.tideFinds ?? this.tideFinds;
+      this.mangroves = d.mangroves ?? this.mangroves;
+      this.calciumRocks = d.calciumRocks ?? this.calciumRocks;
+      this.decorItems = d.decorItems ?? this.decorItems;
+      this.moldPatches = d.moldPatches ?? this.moldPatches;
       const restore = (target: Float32Array, src: unknown) => {
         if (Array.isArray(src) && src.length === target.length) target.set(src as number[]);
       };
@@ -3832,13 +4890,10 @@ export class CrabEcosystemEngine {
       restore(this.oxygen, d.oxygen);
       restore(this.biofilm, d.biofilm);
       this.paintBaseTerrain();
-      if (this.isTerrariumMode()) {
-        const pool = this.getTerrariumPool();
-        for (const fish of this.marineFish) {
-          fish.x = pool.cx + randRange(-pool.rx * 0.5, pool.rx * 0.5);
-          fish.y = pool.cy + randRange(-pool.ry * 0.5, pool.ry * 0.5);
-        }
-      }
+      this.syncMarineFishToMode();
+      this.syncAchievementStats(false);
+      this.persistAchievements();
+      this.resize();
       this.emitHud();
       return true;
     } catch {
@@ -3948,7 +5003,26 @@ export class CrabEcosystemEngine {
     this.updateQuests(dt);
     this.updateHoveredHint();
 
+    // Gentle ambient upkeep for crabs living in the inactive zone
+    const otherMode: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    const otherZone = this.inactiveZones[otherMode];
+    if (otherZone) {
+      for (const oc of otherZone.crabs) {
+        oc.hunger = Math.max(60, oc.hunger);
+        oc.hydration = Math.max(60, oc.hydration);
+        oc.health = clamp(oc.health + dt * 0.25, 0, 100);
+        oc.breedCooldown = Math.max(0, oc.breedCooldown - dt * 0.35);
+        oc.careCooldown = Math.max(0, oc.careCooldown - dt * 0.35);
+      }
+    }
+
     this.gameTime += dt;
+    if (this.recentAchievementTimer > 0) {
+      this.recentAchievementTimer = Math.max(0, this.recentAchievementTimer - dt);
+      if (this.recentAchievementTimer === 0) {
+        this.recentAchievementUnlock = null;
+      }
+    }
     this.autosaveTimer -= dt;
     if (this.autosaveTimer <= 0) {
       this.autosaveTimer = 20;
@@ -3959,11 +5033,13 @@ export class CrabEcosystemEngine {
       this.spawnHiddenSpot();
     }
 
-    // Victory / Game Over check
-    const speciesCount = new Set(this.crabs.map((c) => c.species)).size;
+    // Victory / Game Over check across both persistent habitats
+    const allCrabs = [...this.crabs, ...(otherZone?.crabs ?? [])];
+    const speciesCount = new Set(allCrabs.map((c) => c.species)).size;
     const ecoHealth = this.computeEcoHealth();
 
-    if (!this.victoryReached && !this.freeMode && this.mapLevel >= 3 && speciesCount >= 5 && this.crabs.length >= 14 && ecoHealth >= 78) {
+    if (!this.victoryReached && !this.freeMode && this.mapLevel >= 3 && speciesCount >= 5 && allCrabs.length >= 12 && ecoHealth >= 78) {
+      this.evaluateAchievements(true);
       this.victoryReached = true;
       this.paused = true;
       this.emitHud();
@@ -3971,7 +5047,7 @@ export class CrabEcosystemEngine {
       return;
     }
 
-    if (this.crabs.length === 0) {
+    if (allCrabs.length === 0) {
       this.gameOverReason = 'Todos los cangrejos del santuario perecieron por falta de humedad, alimento o refugio.';
       this.paused = true;
       clearSavedGame();
@@ -3983,6 +5059,7 @@ export class CrabEcosystemEngine {
     this.hudThrottle += dt;
     if (this.hudThrottle >= 0.2) {
       this.hudThrottle = 0;
+      this.evaluateAchievements(true);
       this.emitHud();
     }
   }
@@ -4377,6 +5454,9 @@ export class CrabEcosystemEngine {
           const patrolSpeed = species === 'GULL' ? randRange(185, 225) : randRange(135, 175);
           p.vx = fromLeft ? patrolSpeed : -patrolSpeed;
           p.vy = randRange(-24, 24);
+          if (species === 'GULL') {
+            soundEngine.playSeagullCall(true);
+          }
           this.spawnNote(
             WORLD_W * 0.5,
             106,
@@ -4603,6 +5683,29 @@ export class CrabEcosystemEngine {
       }
       c.alertCooldown -= dt;
       c.stress = clamp(c.stress - dt * 2.2, 0, 100);
+      if (
+        c.customAura !== 'NONE' &&
+        c.behavior !== 'BURROWED_REST' &&
+        c.behavior !== 'BURROWED_MOLTING' &&
+        this.particles.length < 110 &&
+        Math.random() < dt * 2.3
+      ) {
+        const aura = CRAB_AURAS.find((a) => a.id === c.customAura);
+        if (aura?.sparkleHex) {
+          this.particles.push({
+            x: c.x + randRange(-14, 14),
+            y: c.y + randRange(-10, 6) - c.z,
+            vx: randRange(-6, 6),
+            vy: randRange(-20, -9),
+            size: randRange(1.4, 2.5),
+            color: aura.sparkleHex,
+            alpha: 0.85,
+            life: 0,
+            maxLife: randRange(0.55, 0.95),
+            gravity: -3,
+          });
+        }
+      }
 
       if (c.behavior === 'CARRIED') {
         // Dangling from the player's hand: spring-follow the pointer and flail legs
@@ -4646,13 +5749,13 @@ export class CrabEcosystemEngine {
       const armoredTier2Drain = c.evolutionBranch === 'ARMORED' && c.evolutionTier >= 2 ? 0.65 : 1;
       const amphibMoistResist = c.evolutionBranch === 'AMPHIBIOUS' && c.evolutionTier >= 1 ? 0.55 : 1;
       const persona = PERSONALITY_INFO[c.personality];
-      const hungerDrain = (resting ? 0.42 : 0.82) * armoredTier2Drain * persona.hungerMult * diffDrain;
-      const heatMult = this.weather === 'OLA_CALOR' ? 1.6 : isHighHeat ? 1.32 : 0.72;
+      const hungerDrain = (resting ? 0.3 : 0.58) * armoredTier2Drain * persona.hungerMult * diffDrain;
+      const heatMult = this.weather === 'OLA_CALOR' ? 1.4 : isHighHeat ? 1.18 : 0.68;
       const landDweller = c.species === 'LAND_RED' || c.species === 'COCONUT';
       const moistDrain =
         (burrowed || this.weather === 'TORMENTA_VERANO' || c.waterDepth > 0
-          ? 0.12
-          : heatMult * (1.15 - cellMoist * 0.7) * amphibMoistResist * (landDweller ? 0.85 : 1)) *
+          ? 0.08
+          : heatMult * 0.72 * (1.15 - cellMoist * 0.7) * amphibMoistResist * (landDweller ? 0.85 : 1)) *
         armoredTier2Drain *
         diffDrain;
       c.hunger = clamp(c.hunger - dt * hungerDrain, 0, 100);
@@ -4836,72 +5939,25 @@ export class CrabEcosystemEngine {
   }
 
   private updateCrabQuirks(c: Crab, dt: number, env: { isNight: boolean; isHighHeat: boolean; crowded: boolean }) {
-    // Distress alerts so the player notices individual crabs in need
+    // Gentle, sparse care reminders only when genuinely needed
     if (c.alertCooldown <= 0) {
-      if (c.hydration < 22) {
-        c.alertCooldown = 22;
-        this.setEmote(c, 'THIRST', 2.2);
-        this.spawnNote(c.x, c.y - 30, `${c.name} tiene las branquias secas · Rocía o llévalo al agua`, '#93C5FD');
-      } else if (c.hunger < 22) {
-        c.alertCooldown = 22;
-        this.setEmote(c, 'HUNGRY', 2.2);
-        this.spawnNote(c.x, c.y - 30, `${c.name} tiene hambre · Prefiere ${FOOD_LABELS[c.favoriteFood].label.toLowerCase()}`, '#BEF264');
-      } else if (c.species === 'HERMIT' && c.shellFit < 0.75 && Math.random() < 0.5) {
-        c.alertCooldown = 30;
-        this.setEmote(c, 'SAD', 2);
-        this.spawnNote(c.x, c.y - 30, `${c.name} necesita una caracola más grande`, '#FDBA74');
+      if (c.hydration < 16) {
+        c.alertCooldown = 40;
+        this.setEmote(c, 'THIRST', 2.0);
+        this.spawnNote(c.x, c.y - 30, `${c.name} agradece un poco de agua`, '#93C5FD');
+      } else if (c.hunger < 16) {
+        c.alertCooldown = 40;
+        this.setEmote(c, 'HUNGRY', 2.0);
+        this.spawnNote(c.x, c.y - 30, `${c.name} busca ${FOOD_LABELS[c.favoriteFood].label.toLowerCase()}`, '#BEF264');
+      } else if (c.species === 'HERMIT' && c.shellFit < 0.75 && Math.random() < 0.4) {
+        c.alertCooldown = 44;
+        this.setEmote(c, 'SAD', 1.8);
       } else {
-        c.alertCooldown = randRange(6, 10);
+        c.alertCooldown = randRange(12, 18);
       }
     }
 
     if (c.behavior !== 'FORAGING') return;
-
-    // Territorial sparring between males of the same species
-    if (
-      c.sex === 'M' &&
-      (c.stage === 'ADULTO' || c.stage === 'REPRODUCTOR') &&
-      !c.sparPartnerId &&
-      c.softShellTimer <= 0
-    ) {
-      const urge =
-        0.015 +
-        (env.crowded ? 0.09 : 0) +
-        (c.personality === 'AUDAZ' ? 0.05 : 0) +
-        (c.happiness < 40 ? 0.05 : 0) +
-        (c.species === 'FIDDLER' ? 0.03 : 0);
-      if (Math.random() < dt * urge) {
-        const rival = this.crabs.find(
-          (o) =>
-            o.id !== c.id &&
-            o.species === c.species &&
-            o.sex === 'M' &&
-            o.behavior === 'FORAGING' &&
-            !o.sparPartnerId &&
-            o.z === 0 &&
-            dist(c.x, c.y, o.x, o.y) < 48
-        );
-        if (rival) {
-          for (const [a, b] of [
-            [c, rival],
-            [rival, c],
-          ] as const) {
-            a.behavior = 'SPARRING';
-            a.sparPartnerId = b.id;
-            a.behaviorTimer = randRange(3, 4.5);
-            this.setEmote(a, 'ANGRY', 2);
-          }
-          soundEngine.playPredatorAlert();
-          this.spawnNote(
-            (c.x + rival.x) / 2,
-            (c.y + rival.y) / 2 - 30,
-            `¡${c.name} y ${rival.name} pelean por territorio! Clic para separarlos`,
-            '#FCA5A5'
-          );
-          return;
-        }
-      }
-    }
 
     // Lazy crabs (and most species at night) take surface naps
     const napUrge =
@@ -4965,38 +6021,29 @@ export class CrabEcosystemEngine {
 
   private computeCursorReaction(c: Crab): { x: number; y: number } | null {
     if (!this.pointerInside || this.carriedCrabId || c.behavior !== 'FORAGING') return null;
+    if (this.activeTool !== 'OBSERVE' || c.hunger < 30 || c.hydration < 25) return null;
+
     const d = dist(c.x, c.y, this.pointerX, this.pointerY);
     const speed = Math.hypot(this.pointerVX, this.pointerVY);
-    const b = this.getCurrentBounds();
-    const persona = PERSONALITY_INFO[c.personality];
 
-    // Shy crabs bolt from sudden movements until they trust you
-    const fleeR = c.bond < 40 ? persona.fleeRadius || (c.bond < 15 ? 38 : 0) : 0;
-    if (fleeR > 0 && d < fleeR && speed > (c.personality === 'TIMIDO' ? 320 : 900)) {
-      c.stress = clamp(c.stress + 35, 0, 100);
-      c.pauseTimer = 0;
-      if (c.emote !== 'ALERT') this.setEmote(c, 'ALERT', 1.1);
-      const ang = Math.atan2(c.y - this.pointerY, c.x - this.pointerX) + randRange(-0.4, 0.4);
-      return {
-        x: clamp(c.x + Math.cos(ang) * 110, b.minX + 20, b.maxX - 20),
-        y: clamp(c.y + Math.sin(ang) * 110, b.minY + 20, b.maxY - 20),
-      };
+    // Shy crabs gently pause and watch instead of panicking or bolting away
+    if (c.personality === 'TIMIDO' && c.bond < 35 && d < 62 && speed > 260) {
+      c.pauseTimer = Math.max(c.pauseTimer, 0.7);
+      return null;
     }
 
-    if (this.activeTool !== 'OBSERVE' || c.hunger < 40 || c.hydration < 35) return null;
-
-    // Bonded friends follow you around
-    if (c.bond >= 60 && d < 190 && d > 36) {
-      if (c.emoteTimer <= 0 && Math.random() < 0.004) this.setEmote(c, 'HEART', 1.2);
+    // Bonded friends gently follow you around
+    if (c.bond >= 40 && d < 185 && d > 38) {
+      if (c.emoteTimer <= 0 && Math.random() < 0.005) this.setEmote(c, 'HEART', 1.4);
       const ang = Math.atan2(c.y - this.pointerY, c.x - this.pointerX);
       c.pauseTimer = 0;
-      return { x: this.pointerX + Math.cos(ang) * 30, y: this.pointerY + Math.sin(ang) * 30 };
+      return { x: this.pointerX + Math.cos(ang) * 32, y: this.pointerY + Math.sin(ang) * 32 };
     }
 
-    // Curious crabs creep closer to a still cursor
-    if (c.personality === 'CURIOSO' && d < 210 && d > 55 && speed < 90) {
+    // Curious crabs drift closer to a still cursor
+    if (c.personality === 'CURIOSO' && d < 195 && d > 52 && speed < 110) {
       const ang = Math.atan2(c.y - this.pointerY, c.x - this.pointerX);
-      return { x: this.pointerX + Math.cos(ang) * 48, y: this.pointerY + Math.sin(ang) * 48 };
+      return { x: this.pointerX + Math.cos(ang) * 46, y: this.pointerY + Math.sin(ang) * 46 };
     }
     return null;
   }
@@ -5359,6 +6406,9 @@ export class CrabEcosystemEngine {
           // Offspring sometimes inherit a parent's temperament
           if (Math.random() < 0.55) baby.personality = Math.random() < 0.5 ? c.personality : partner.personality;
           baby.tint = clamp((c.tint + partner.tint) * 0.5 + randRange(-0.3, 0.3), -1, 1);
+          if (Math.random() < 0.45 && (c.customGlaze || partner.customGlaze)) {
+            baby.customGlaze = c.customGlaze ?? partner.customGlaze;
+          }
           baby.z = 0;
           this.setEmote(baby, 'HEART', 2.5);
           this.setEmote(c, 'HEART', 2.5);
@@ -5615,13 +6665,22 @@ export class CrabEcosystemEngine {
       }
     }
 
-    // Hydrodynamic physics when wading in water vs crisp traction on sand
+    // Hydrodynamic physics when wading/swimming in water vs crisp traction on sand
     const dx = c.targetX - c.x;
     const dy = c.targetY - c.y;
     const d = Math.hypot(dx, dy);
     const inWater = c.waterDepth > 0;
     const amphibWaterBoost = c.evolutionBranch === 'AMPHIBIOUS' && c.evolutionTier >= 2 ? 1.4 : 1.0;
-    const dragFactor = inWater ? clamp((1 - c.waterDepth * 1.45) * amphibWaterBoost, 0.42, 1.15) : 1.0;
+    const dragFactor = inWater ? clamp((1 - c.waterDepth * 1.12) * amphibWaterBoost, 0.44, 1.15) : 1.0;
+
+    c.entrySplashCd = Math.max(0, (c.entrySplashCd ?? 0) - dt);
+    const targetSubm = inWater ? clamp(0.28 + c.waterDepth * 0.72, 0.28, 1) : 0;
+    c.submersion = (c.submersion ?? 0) + (targetSubm - (c.submersion ?? 0)) * Math.min(1, dt * (inWater ? 8.5 : 10));
+    if (inWater) {
+      c.wetTimer = 5.5;
+    } else {
+      c.wetTimer = Math.max(0, (c.wetTimer ?? 0) - dt);
+    }
 
     let desiredVx = 0;
     let desiredVy = 0;
@@ -5660,18 +6719,18 @@ export class CrabEcosystemEngine {
           : 1.0;
       const agileSpeedBoost = c.evolutionBranch === 'AGILE' && c.evolutionTier >= 1 ? 1.3 : 1.0;
       const nightBoost = c.species === 'GHOST' && (this.timeOfDay >= 0.78 || this.timeOfDay < 0.08) ? 1.2 : 1;
-      const stressBoost = c.stress > 45 ? 1.45 : 1;
-      const shellDrag = c.species === 'HERMIT' && c.shellFit < 0.75 ? 0.82 : 1;
-      const arrive = clamp(d / 30, 0.35, 1);
+      const stressBoost = c.stress > 45 ? 1.25 : 1;
+      const shellDrag = c.species === 'HERMIT' && c.shellFit < 0.75 ? 0.85 : 1;
+      const arrive = clamp(d / 32, 0.35, 1);
       const baseSpeed =
-        (c.behavior === 'SCUTTLING_HIDE' ? 118 : 48) *
+        (c.behavior === 'SCUTTLING_HIDE' ? 94 : 40) *
         speciesSpeed *
         agileSpeedBoost *
         PERSONALITY_INFO[c.personality].speedMult *
         nightBoost *
         stressBoost *
         shellDrag *
-        (c.stage === 'JUVENIL' ? 1.12 : 0.96) *
+        (c.stage === 'JUVENIL' ? 1.1 : 0.96) *
         (1.06 - (c.sizeVar - 1) * 0.6);
       speedMag = baseSpeed * dragFactor * traction * arrive;
       desiredVx = (dx / d) * speedMag;
@@ -5680,13 +6739,15 @@ export class CrabEcosystemEngine {
 
     if (inWater) {
       const flow = this.getWaterFlow(c.x, c.y);
-      const buoyPush = clamp(c.waterDepth * 1.6, 0.25, 1.0);
-      // Add tidal current drift & subtle buoyancy push back if exceeding comfortable depth
+      const buoyPush = clamp(c.waterDepth * 1.45, 0.22, 0.92);
       desiredVx += flow.fx * buoyPush - (tooDeep ? 28 : 0);
       desiredVy += flow.fy * buoyPush - (tooDeep ? 20 : 0);
-      const blend = Math.min(1, dt * 4.4);
+      const blend = Math.min(1, dt * 3.8);
       c.vx += (desiredVx - c.vx) * blend;
       c.vy += (desiredVy - c.vy) * blend;
+      // Continuous buoyancy drag in deeper water
+      c.vx *= 1 - clamp(c.waterDepth * 0.45 * dt, 0, 0.15);
+      c.vy *= 1 - clamp(c.waterDepth * 0.45 * dt, 0, 0.15);
     } else {
       // Mass-dependent acceleration: heavy crabs lumber, ghost crabs snap into a sprint
       const accel =
@@ -5698,6 +6759,9 @@ export class CrabEcosystemEngine {
     }
 
     const moveSpeed = Math.hypot(c.vx, c.vy);
+    if (inWater) {
+      c.swimPhase = (c.swimPhase ?? 0) + dt * (3.8 + moveSpeed * 0.24);
+    }
     if (moveSpeed > 2) {
       const nextX = clamp(c.x + c.vx * dt, bounds.minX + 12, bounds.maxX - 12);
       const nextY = clamp(c.y + c.vy * dt, bounds.minY + 12, bounds.maxY - 12);
@@ -5711,7 +6775,7 @@ export class CrabEcosystemEngine {
         c.vx *= -0.3;
         c.vy *= -0.3;
       }
-      c.legPhase += dt * (moveSpeed * (inWater ? 0.2 : 0.28));
+      c.legPhase += dt * (moveSpeed * (inWater ? 0.18 : 0.28));
       c.facing = Math.atan2(c.vy, c.vx) + Math.PI * 0.5;
     }
 
@@ -5734,8 +6798,8 @@ export class CrabEcosystemEngine {
       c.heading += angleDelta(look, c.heading) * Math.min(1, dt * 2.5);
     }
 
-    // Footprints in damp sand and mud
-    if (!inWater && moveSpeed > 6 && cellMoistNow > 0.42) {
+    // Footprints in damp sand, mud, or while dripping wet right after exiting water
+    if (!inWater && moveSpeed > 6 && (cellMoistNow > 0.42 || (c.wetTimer ?? 0) > 0.6)) {
       c.stepAccum += moveSpeed * dt;
       const stride = 7 * stageScale(c.stage) * c.sizeVar;
       if (c.stepAccum > stride) {
@@ -5749,7 +6813,7 @@ export class CrabEcosystemEngine {
           y: c.y + 4 + Math.sin(perp) * spread * c.stepSide * 0.6,
           angle: Math.atan2(c.vy, c.vx),
           life: 0,
-          maxLife: cellMoistNow > 0.74 ? 9 : 5.5,
+          maxLife: cellMoistNow > 0.74 || (c.wetTimer ?? 0) > 1 ? 9 : 5.5,
           size: (c.species === 'COCONUT' ? 2.2 : 1.4) * stageScale(c.stage),
         });
       }
@@ -5758,20 +6822,55 @@ export class CrabEcosystemEngine {
     const nowDepth = this.getWaterDepth(c.x, c.y);
     const nowInWater = nowDepth > 0;
     if (!c.wasInWater && nowInWater) {
-      // Entry splash + concentric ripple!
-      this.spawnWaterRipple(c.x, c.y + 4, 28, 0.78);
-      this.spawnWaterSplash(c.x, c.y + 2, 7);
-      if (this.splashSoundCooldown <= 0) {
-        soundEngine.playWaterSplash();
-        this.splashSoundCooldown = 0.28;
+      // Water entry physics: momentum dampening, gentle plunge pitch, velocity-scaled splash & double ripples
+      const entryIntensity = clamp(moveSpeed / 55, 0.35, 1.45);
+      c.vx *= 0.56;
+      c.vy *= 0.56;
+      c.waterPitch = 0.28 * entryIntensity;
+      c.wetTimer = 5.5;
+      if ((c.entrySplashCd ?? 0) <= 0) {
+        c.entrySplashCd = 0.38;
+        this.spawnWaterRipple(c.x, c.y + 3, 24 + 12 * entryIntensity, 0.86);
+        this.spawnWaterRipple(c.x, c.y + 3, 14 + 7 * entryIntensity, 0.6);
+        this.spawnWaterSplash(c.x, c.y + 2, Math.round(5 + 6 * entryIntensity));
+        if (this.splashSoundCooldown <= 0) {
+          soundEngine.playWaterSplash();
+          this.splashSoundCooldown = 0.28;
+        }
       }
     } else if (c.wasInWater && !nowInWater) {
-      // Exit shore ripple
-      this.spawnWaterRipple(c.x, c.y + 4, 20, 0.52);
-    } else if (nowInWater && moveSpeed > 12 && Math.random() < dt * (moveSpeed * 0.14)) {
-      // Trailing hydrodynamic wake ripple while wading
-      this.spawnWaterRipple(c.x - c.vx * 0.06, c.y + 4 - c.vy * 0.06, 17 + nowDepth * 12, 0.45);
+      // Water exit: crisp shore step-out hop + water droplets shaking off shell
+      c.vz = Math.max(c.vz, 38);
+      c.waterPitch = -0.18;
+      c.wetTimer = 5.5;
+      this.spawnWaterRipple(c.x, c.y + 4, 22, 0.56);
+      this.spawnWaterSplash(c.x, c.y + 2, 4);
+    } else if (nowInWater && moveSpeed > 10) {
+      // Trailing V-wake ripples & rising underwater bubbles while paddling
+      if (Math.random() < dt * (moveSpeed * 0.16)) {
+        this.spawnWaterRipple(c.x - c.vx * 0.08, c.y + 4 - c.vy * 0.08, 16 + nowDepth * 14, 0.44);
+      }
+      if (nowDepth > 0.14 && this.particles.length < 110 && Math.random() < dt * 2.8) {
+        this.particles.push({
+          x: c.x + randRange(-8, 8),
+          y: c.y + randRange(-3, 4),
+          vx: randRange(-6, 6),
+          vy: randRange(-24, -12),
+          size: randRange(1.4, 2.5),
+          color: '#E0F2FE',
+          alpha: 0.72,
+          life: 0,
+          maxLife: randRange(0.38, 0.65),
+          gravity: -18,
+        });
+      }
     }
+
+    // Buoyancy wave pitch relaxation
+    const targetPitch = nowInWater
+      ? Math.sin(this.gameTime * 3.8 + (c.swimPhase ?? 0) * 0.45) * (0.06 + nowDepth * 0.1)
+      : 0;
+    c.waterPitch = (c.waterPitch ?? 0) + (targetPitch - (c.waterPitch ?? 0)) * Math.min(1, dt * 6);
 
     c.waterDepth = nowDepth;
     c.wasInWater = nowInWater;
@@ -5980,38 +7079,27 @@ export class CrabEcosystemEngine {
           ? EVOLUTION_TREE[c.evolutionBranch].nodes[c.evolutionTier - 1].title
           : undefined;
 
+      const growthVal =
+        nextStage(c.stage) || c.evolutionTier < 2
+          ? `${Math.round(Math.min(100, c.growthProgress * 100))}%`
+          : 'Máximo';
+
       return {
         type: 'CRAB',
         id: c.id,
         title: `${c.name} · ${guide.commonName}`,
-        subtitle: `${STAGE_LABELS[c.stage]} · ${c.sex === 'M' ? 'Macho' : 'Hembra'} · ${c.moltCount} mudas`,
+        subtitle: `${STAGE_LABELS[c.stage]} · ${c.sex === 'M' ? 'Macho' : 'Hembra'}`,
         evolutionLabel: evoTitle,
         details: [
-          { label: 'Hambre', value: `${Math.round(c.hunger)}%`, ratio: c.hunger / 100, tone: c.hunger < 30 ? 'warn' : 'normal' },
-          { label: 'Humedad branquial', value: `${Math.round(c.hydration)}%`, ratio: c.hydration / 100, tone: c.hydration < 30 ? 'warn' : 'normal' },
-          { label: 'Felicidad', value: `${Math.round(c.happiness)}%`, ratio: c.happiness / 100, tone: c.happiness >= 75 ? 'good' : c.happiness < 40 ? 'warn' : 'normal' },
-          { label: 'Calcio', value: `${Math.round(c.calcium)}%`, ratio: c.calcium / 100, tone: c.calcium < 40 ? 'warn' : 'good' },
-          {
-            label: nextStage(c.stage) ? 'Crecimiento' : 'Ciclo de mutación',
-            value:
-              nextStage(c.stage) || c.evolutionTier < 2
-                ? `${Math.round(Math.min(100, c.growthProgress * 100))}%`
-                : 'Máximo',
-            ratio: Math.min(1, c.growthProgress),
-            tone: 'good',
-          },
+          { label: 'Ánimo', value: `${Math.round(c.happiness)}%`, ratio: c.happiness / 100, tone: c.happiness >= 65 ? 'good' : c.happiness < 35 ? 'warn' : 'normal' },
+          { label: 'Apetito', value: `${Math.round(c.hunger)}%`, ratio: c.hunger / 100, tone: c.hunger < 25 ? 'warn' : 'normal' },
+          { label: 'Humedad', value: `${Math.round(c.hydration)}%`, ratio: c.hydration / 100, tone: c.hydration < 25 ? 'warn' : 'normal' },
         ],
         note:
           c.softShellTimer > 0
             ? 'Caparazón recién mudado aún blando'
-            : c.waterDepth > 0
-            ? this.isTerrariumMode()
-              ? 'Chapoteando y refrescándose en la poza del terrario'
-              : 'Chapoteando y refrescándose en la corriente de marea'
-            : c.careCooldown <= 0
-            ? `${behaviorText[c.behavior]} · Clic de nuevo: limpiar branquias · Arrastra: cargar · Clic der.: guiar`
-            : `${behaviorText[c.behavior]} · Arrastra para cargarlo · Clic derecho para guiar`,
-        canCare: c.careCooldown <= 0 && c.behavior !== 'CARRIED',
+            : `${behaviorText[c.behavior]} · Calcio ${Math.round(c.calcium)}% · Crecimiento ${growthVal}`,
+        canCare: c.behavior !== 'CARRIED',
         crab: {
           name: c.name,
           species: c.species,
@@ -6021,7 +7109,15 @@ export class CrabEcosystemEngine {
           bond: Math.round(c.bond),
           bondLabel: bondTier.label,
           bondPerk: bondTier.perk,
+          favoriteFood: c.favoriteFood,
           favoriteFoodLabel: FOOD_LABELS[c.favoriteFood].label,
+          favoriteFoodCost: FOOD_LABELS[c.favoriteFood].cost,
+          moodVoice: getCrabMoodVoice(c, this.isTerrariumMode()),
+          evolutionBranch: c.evolutionBranch,
+          evolutionTier: c.evolutionTier,
+          customGlaze: c.customGlaze,
+          customAccessory: c.customAccessory,
+          customAura: c.customAura,
           isFavorite: c.isFavorite,
           biography,
           careCooldown: Math.ceil(c.careCooldown),
@@ -6094,6 +7190,10 @@ export class CrabEcosystemEngine {
         needs,
         burrowed: this.isBurrowedBehavior(c),
         isFavorite: c.isFavorite,
+        hasCustomLook: !!(c.customGlaze || c.customAccessory !== 'NONE' || c.customAura !== 'NONE'),
+        customGlaze: c.customGlaze,
+        customAccessory: c.customAccessory,
+        customAura: c.customAura,
       };
     });
     const urgency = (e: CrabRosterEntry) =>
@@ -6136,7 +7236,6 @@ export class CrabEcosystemEngine {
     ).length;
 
     const unlockedSpecies = Array.from(new Set(this.crabs.map((c) => c.species)));
-    const habInfo = HABITAT_TIERS[this.habitatTier];
 
     let predatorAlertText: string | null = null;
     if (this.predator.active) {
@@ -6160,6 +7259,11 @@ export class CrabEcosystemEngine {
       }
     }
 
+    const otherMode: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    const otherCrabs = this.inactiveZones[otherMode]?.crabs ?? [];
+    const terrariumCrabsCount = this.activeHabitat === 'TERRARIUM' ? this.crabs.length : otherCrabs.length;
+    const beachCrabsCount = this.activeHabitat === 'BEACH' ? this.crabs.length : otherCrabs.length;
+
     return {
       day: this.day,
       season: this.getSeason(),
@@ -6171,6 +7275,7 @@ export class CrabEcosystemEngine {
       weatherTimer: Math.max(0, Math.ceil(this.weatherTimer)),
       mapLevel: this.mapLevel,
       habitatTier: this.habitatTier,
+      activeHabitat: this.activeHabitat,
       prestigeCycles: this.prestigeCycles,
       canAdvanceHabitat: this.mapLevel >= 4 && this.nacar >= this.getHabitatAdvanceCost(),
       habitatAdvanceCost: this.getHabitatAdvanceCost(),
@@ -6194,6 +7299,10 @@ export class CrabEcosystemEngine {
       maxPopulation: this.getMaxPopulation(),
       carryingName: this.carriedCrabId ? this.crabs.find((c) => c.id === this.carriedCrabId)?.name ?? null : null,
       crabCount: this.crabs.length,
+      terrariumCount: terrariumCrabsCount,
+      terrariumMaxPopulation: this.getMaxPopulationFor('TERRARIUM'),
+      beachCount: beachCrabsCount,
+      beachMaxPopulation: this.getMaxPopulationFor('BEACH'),
       burrowedCount,
       speciesPresent: unlockedSpecies.length,
       unlockedSpecies,
@@ -6217,6 +7326,65 @@ export class CrabEcosystemEngine {
       victoryReached: this.victoryReached,
       freeMode: this.freeMode,
       gameOverReason: this.gameOverReason,
+      achievements: buildAchievementsSnapshot(
+        this.achievementStats,
+        this.unlockedAchievements,
+        this.recentAchievementUnlock
+      ),
+      inventory: this.buildInventorySnapshot(),
+    };
+  }
+
+  private mapCrabToEntry(crab: Crab): StoredCrabEntry {
+    return {
+      id: crab.id,
+      name: crab.name,
+      species: crab.species,
+      sex: crab.sex,
+      stage: crab.stage,
+      personality: crab.personality,
+      bond: Math.round(crab.bond),
+      health: Math.round(crab.health),
+      isFavorite: crab.isFavorite,
+      evolutionBranch: crab.evolutionBranch,
+      evolutionTier: crab.evolutionTier,
+      customGlaze: crab.customGlaze,
+      customAccessory: crab.customAccessory,
+      customAura: crab.customAura,
+      storedAtDay: crab.bornDay,
+    };
+  }
+
+  private buildInventorySnapshot(): InventorySnapshot {
+    const totalCosmeticsPool =
+      (CRAB_GLAZES.length - 1) +
+      (CRAB_ACCESSORIES.length - 1) +
+      (CRAB_AURAS.length - 1);
+    const totalUnlockedCosmetics =
+      Math.max(0, this.unlockedGlazes.size - 1) +
+      Math.max(0, this.unlockedAccessories.size - 1) +
+      Math.max(0, this.unlockedAuras.size - 1);
+
+    const otherMode: HabitatMode = this.activeHabitat === 'TERRARIUM' ? 'BEACH' : 'TERRARIUM';
+    const otherCrabs = this.inactiveZones[otherMode]?.crabs ?? [];
+    const terrariumList = this.activeHabitat === 'TERRARIUM' ? this.crabs : otherCrabs;
+    const beachList = this.activeHabitat === 'BEACH' ? this.crabs : otherCrabs;
+
+    return {
+      chestsAvailable: this.chestsAvailable,
+      chestPearlsCost: 5,
+      chestNacarCost: 55,
+      unlockedGlazes: Array.from(this.unlockedGlazes),
+      unlockedAccessories: Array.from(this.unlockedAccessories),
+      unlockedAuras: Array.from(this.unlockedAuras),
+      unlockedTerrariums: TERRARIUM_STYLE_LIST.map((t) => t.id),
+      activeTerrariumStyle: this.activeTerrariumStyle,
+      storedCrabs: [],
+      terrariumCrabs: terrariumList.map((c) => this.mapCrabToEntry(c)),
+      beachCrabs: beachList.map((c) => this.mapCrabToEntry(c)),
+      pendingChestReward: this.pendingChestReward,
+      totalUnlockedCosmetics,
+      totalCosmeticsPool,
     };
   }
 
@@ -7161,20 +8329,23 @@ export class CrabEcosystemEngine {
         ? 1 - Math.abs(Math.sin(((c.courtshipProgress - 0.72) / 0.28) * Math.PI * 3)) * 0.18
         : 1;
 
+    const subm = c.submersion ?? (c.waterDepth > 0 ? clamp(0.28 + c.waterDepth * 0.72, 0.28, 1) : 0);
+    const pitch = c.waterPitch ?? 0;
     const bobOffset =
-      c.waterDepth > 0
-        ? Math.sin(performance.now() * 0.0055 + c.legPhase * 0.25) * (2.5 + c.waterDepth * 3.5)
+      subm > 0.02
+        ? (Math.sin(performance.now() * 0.0052 + (c.swimPhase ?? c.legPhase) * 0.45) * (2.2 + subm * 2.8) + subm * 2.2)
         : 0;
     const napBreath = c.behavior === 'NAPPING' ? Math.sin(performance.now() * 0.003 + c.patternSeed * 9) * 0.03 : 0;
     const sc =
       stageScale(c.stage) *
       c.sizeVar *
+      1.15 *
       (c.species === 'BLUE_ESTUARY'
-        ? 1.16
+        ? 1.15
         : c.species === 'GHOST'
         ? 0.94
         : c.species === 'COCONUT'
-        ? 1.42
+        ? 1.38
         : c.species === 'DECORATOR'
         ? 1.05
         : 1);
@@ -7184,39 +8355,63 @@ export class CrabEcosystemEngine {
     ctx.save();
     ctx.translate(c.x, c.y);
     const shadowShrink = 1 / (1 + lift * 0.03);
-    ctx.fillStyle = c.waterDepth > 0 ? 'rgba(10, 35, 42, 0.28)' : `rgba(20, 15, 10, ${0.25 * shadowShrink})`;
+    ctx.fillStyle =
+      subm > 0.05
+        ? `rgba(10, 35, 42, ${(0.26 * (1 - subm * 0.45)).toFixed(3)})`
+        : `rgba(20, 15, 10, ${0.24 * shadowShrink})`;
     ctx.beginPath();
     ctx.ellipse(0, 7 * sc, 15 * sc * shadowShrink, 8 * sc * shadowShrink, 0, 0, Math.PI * 2);
     ctx.fill();
     if (this.selectedType === 'CRAB' && this.selectedId === c.id) {
-      ctx.strokeStyle = '#FDE68A';
+      ctx.strokeStyle = 'rgba(253, 230, 138, 0.9)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.ellipse(0, 3, 24 * sc, 17 * sc, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 3, 22 * sc, 15 * sc, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
     if (isCourting) {
-      ctx.strokeStyle = 'rgba(253, 164, 175, 0.72)';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.ellipse(0, 3, 21 * sc, 13 * sc, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    if (c.behavior === 'SPARRING') {
-      ctx.strokeStyle = 'rgba(248, 113, 113, 0.6)';
-      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(253, 164, 175, 0.68)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.ellipse(0, 3, 20 * sc, 13 * sc, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 3, 20 * sc, 12.5 * sc, 0, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.setLineDash([]);
     }
     ctx.restore();
 
+    // Ground-level serene fantastical aura glow
+    if (c.customAura !== 'NONE') {
+      const auraInfo = CRAB_AURAS.find((a) => a.id === c.customAura);
+      if (auraInfo?.hex) {
+        const now = performance.now() * 0.0026;
+        const pulse = 0.8 + Math.sin(now + c.patternSeed * 12) * 0.2;
+        ctx.save();
+        ctx.translate(c.x, c.y - lift * 0.5);
+        const grad = ctx.createRadialGradient(0, 1, 4 * sc, 0, 1, 24 * sc);
+        grad.addColorStop(0, `${auraInfo.hex}42`);
+        grad.addColorStop(0.65, `${auraInfo.hex}18`);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 24 * sc, 16 * sc, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = auraInfo.sparkleHex ?? auraInfo.hex;
+        ctx.globalAlpha = 0.65 * pulse;
+        for (let k = 0; k < 2; k++) {
+          const ang = now * 0.55 + k * Math.PI + c.patternSeed * 6;
+          ctx.beginPath();
+          ctx.arc(Math.cos(ang) * 16.5 * sc, Math.sin(ang) * 9.5 * sc - 2, 1.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
     ctx.translate(c.x, c.y + bobOffset + danceHop - lift);
     ctx.save();
-    ctx.rotate(c.heading + danceTilt);
-    ctx.scale(sc * (1 + napBreath), sc * bowScaleY * (1 - napBreath));
+    ctx.rotate(c.heading + danceTilt + pitch * 0.35);
+    const plungeCompression = 1 - Math.max(0, pitch) * 0.14;
+    ctx.scale(sc * (1 + napBreath), sc * bowScaleY * plungeCompression * (1 - napBreath));
     if (c.behavior === 'NAPPING') ctx.globalAlpha = 0.92;
 
     const isSoft = c.softShellTimer > 0;
@@ -7249,81 +8444,108 @@ export class CrabEcosystemEngine {
         break;
     }
 
-    // Individual markings & shade so every crab looks a little different
-    if (!flash && c.species !== 'HERMIT') {
-      const tintAlpha = Math.abs(c.tint) * 0.16;
+    // Subtle individual shade so each crab feels distinct without noisy speckles
+    if (!flash && c.species !== 'HERMIT' && !c.customGlaze) {
+      const tintAlpha = Math.abs(c.tint) * 0.14;
       ctx.fillStyle = c.tint > 0 ? `rgba(255, 244, 225, ${tintAlpha})` : `rgba(20, 10, 5, ${tintAlpha})`;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 10.5, 7.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 10.2, 7.2, 0, 0, Math.PI * 2);
       ctx.fill();
-      const spots = 1 + Math.floor(c.patternSeed * 3);
-      ctx.fillStyle = 'rgba(30, 18, 10, 0.22)';
-      for (let s = 0; s < spots; s++) {
-        const a = c.patternSeed * 20 + s * 2.1;
-        ctx.beginPath();
-        ctx.arc(Math.cos(a) * 5, Math.sin(a) * 3.2 - 1, 1.1 + ((c.patternSeed * 7 + s) % 1) * 0.9, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    }
+
+    // Fantastical shell glaze
+    if (!flash && c.customGlaze) {
+      ctx.save();
+      ctx.globalAlpha = 0.34;
+      ctx.fillStyle = c.customGlaze;
+      ctx.beginPath();
+      ctx.ellipse(0, c.species === 'HERMIT' ? 0 : -0.5, 11.2, 8.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.72;
+      ctx.strokeStyle = c.customGlaze;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Wet specular shell sheen right after leaving the water
+    if (!flash && (c.wetTimer ?? 0) > 0 && subm < 0.25) {
+      const wetAlpha = clamp((c.wetTimer ?? 0) / 5.5, 0, 1) * 0.36;
+      ctx.fillStyle = `rgba(224, 242, 254, ${wetAlpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(-3, -2.5, 5.2, 2.2, -0.35, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     if (c.evolutionBranch !== 'NONE' && c.evolutionTier > 0) {
       this.drawCrabEvolutionVisuals(ctx, c);
     }
 
-    // Underwater refraction & surface meniscus when crab is wading
-    if (c.waterDepth > 0) {
-      ctx.fillStyle = `rgba(36, 132, 146, ${0.22 + c.waterDepth * 0.24})`;
+    // Fantastical ornament / crown / lantern
+    if (!flash && c.customAccessory !== 'NONE') {
+      this.drawCrabAccessory(ctx, c);
+    }
+
+    // Smooth translucent underwater refraction, animated meniscus & foam flecks
+    if (subm > 0.04) {
+      const shimmer = Math.sin(performance.now() * 0.008 + (c.swimPhase ?? 0)) * 0.08;
+      ctx.fillStyle = `rgba(36, 132, 146, ${(0.18 + subm * 0.3).toFixed(3)})`;
       ctx.beginPath();
-      ctx.ellipse(0, 3, 18, 10, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 2.5, 18.5, 10.5, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = `rgba(224, 242, 254, ${(0.42 + subm * 0.28 + shimmer).toFixed(3)})`;
+      ctx.lineWidth = 1.35;
       ctx.beginPath();
-      ctx.ellipse(0, 2, 18.5, 9.5, 0, 0.15, Math.PI - 0.15);
+      ctx.ellipse(0, 1.5, 18.5, 9.5, 0, 0.12, Math.PI - 0.12);
       ctx.stroke();
+
+      ctx.fillStyle = `rgba(240, 249, 255, ${(subm * 0.45).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(-11, 6, 1.3, 0, Math.PI * 2);
+      ctx.arc(10, 7, 1.1, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     ctx.restore();
 
-    // Screen-aligned overlays above the crab (not rotated with the body)
+    // Screen-aligned overlays above the crab (calm & uncluttered)
     const topY = -20 * sc - 4;
     if (c.emote) {
       this.drawEmote(ctx, c.emote, 0, topY - 8, c.emoteTimer);
-    } else if (c.hunger < 25 || c.hydration < 25) {
-      ctx.fillStyle = '#EF4444';
-      ctx.beginPath();
-      ctx.arc(0, topY, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (c.growthProgress >= 0.96 && (nextStage(c.stage) !== null || c.evolutionTier < 2)) {
-      ctx.fillStyle = '#FDE68A';
+    } else if (c.hunger < 15 || c.hydration < 15 || c.health < 30) {
+      ctx.fillStyle = '#FCA5A5';
       ctx.beginPath();
       ctx.arc(0, topY, 3.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    const showTag =
-      c.isFavorite ||
-      c.behavior === 'CARRIED' ||
-      (this.selectedType === 'CRAB' && this.selectedId === c.id) ||
-      (this.pointerInside && this.activeTool === 'OBSERVE' && dist(this.pointerX, this.pointerY, c.x, c.y) < 30);
+    const isSelected = this.selectedType === 'CRAB' && this.selectedId === c.id;
+    const isHovered = this.pointerInside && this.activeTool === 'OBSERVE' && dist(this.pointerX, this.pointerY, c.x, c.y) < 32;
+    const showTag = c.isFavorite || c.behavior === 'CARRIED' || isSelected || isHovered;
     if (showTag) {
-      ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+      ctx.font = '600 11.5px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       const label = `${c.isFavorite ? '★ ' : ''}${c.name}`;
-      const w = ctx.measureText(label).width + 12;
-      const ty = 18 * sc + 8;
-      ctx.fillStyle = 'rgba(11, 32, 37, 0.78)';
-      ctx.beginPath();
-      ctx.roundRect(-w / 2, ty - 10, w, 15, 5);
-      ctx.fill();
+      const ty = 18 * sc + 9;
+      if (isSelected || c.behavior === 'CARRIED') {
+        const w = ctx.measureText(label).width + 12;
+        ctx.fillStyle = 'rgba(11, 32, 37, 0.72)';
+        ctx.beginPath();
+        ctx.roundRect(-w / 2, ty - 10, w, 15, 5);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(9, 24, 28, 0.75)';
+        ctx.fillText(label, 0, ty + 2);
+      }
       ctx.fillStyle = c.isFavorite ? '#FDE68A' : '#F7F1E5';
       ctx.fillText(label, 0, ty + 1);
-      // Bond hearts beneath the name
       const hearts = getBondTierIndex(c.bond);
-      for (let h = 0; h < 4; h++) {
-        ctx.fillStyle = h < hearts ? '#FDA4AF' : 'rgba(253, 164, 175, 0.22)';
-        this.drawHeartShape(ctx, (h - 1.5) * 8, ty + 11, 2.6);
+      if (hearts > 0 || isSelected) {
+        for (let h = 0; h < 4; h++) {
+          ctx.fillStyle = h < hearts ? '#FDA4AF' : 'rgba(253, 164, 175, 0.2)';
+          this.drawHeartShape(ctx, (h - 1.5) * 8, ty + 11, 2.5);
+        }
       }
     }
 
@@ -7436,18 +8658,22 @@ export class CrabEcosystemEngine {
   private drawDecoratorCrab(ctx: CanvasRenderingContext2D, c: Crab, isSoft: boolean, flash: boolean) {
     const legCol = flash ? '#FFFFFF' : isSoft ? '#BFD8D2' : '#3F6B62';
     const shellCol = flash ? '#FFFFFF' : isSoft ? '#D3E8E3' : '#567D73';
-    // Long spindly spider-crab legs
+    // Long spindly spider-crab legs (blending into sweeping swim strokes in water)
+    const subm = c.submersion ?? 0;
+    const swimP = c.swimPhase ?? c.legPhase;
     ctx.strokeStyle = legCol;
     ctx.lineWidth = 1.8;
     ctx.lineCap = 'round';
     for (let side = -1; side <= 1; side += 2) {
       for (let leg = 0; leg < 4; leg++) {
-        const swing = Math.sin(c.legPhase + leg * 1.4 + (side > 0 ? Math.PI : 0)) * 3.6;
+        const walkSwing = Math.sin(c.legPhase + leg * 1.4 + (side > 0 ? Math.PI : 0)) * 3.6;
+        const swimSweep = Math.sin(swimP - leg * 0.9 + (side > 0 ? 0.5 : 0)) * 6.5;
+        const swing = walkSwing * (1 - subm) + swimSweep * subm;
         const by = -5 + leg * 3.4;
         ctx.beginPath();
         ctx.moveTo(side * 7, by);
-        ctx.lineTo(side * (18 + leg), by - 6 + swing * 0.4);
-        ctx.lineTo(side * (24 + leg * 0.5), by + 6 + swing);
+        ctx.lineTo(side * (18 + leg + subm * 2), by - 6 + swing * 0.45);
+        ctx.lineTo(side * (24 + leg * 0.5 + subm * 3), by + 6 + swing + subm * 3);
         ctx.stroke();
       }
     }
@@ -7475,8 +8701,13 @@ export class CrabEcosystemEngine {
     }
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.arc(-3.5, -11, 1.5, 0, Math.PI * 2);
-    ctx.arc(3.5, -11, 1.5, 0, Math.PI * 2);
+    ctx.arc(-3.5, -11, 1.7, 0, Math.PI * 2);
+    ctx.arc(3.5, -11, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(-3.9, -11.4, 0.6, 0, Math.PI * 2);
+    ctx.arc(3.1, -11.4, 0.6, 0, Math.PI * 2);
     ctx.fill();
     // Slender claws
     for (const side of [-1, 1]) {
@@ -7566,8 +8797,13 @@ export class CrabEcosystemEngine {
     ctx.stroke();
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.arc(-3.5, -10, 1.8, 0, Math.PI * 2);
-    ctx.arc(3.5, -10, 1.8, 0, Math.PI * 2);
+    ctx.arc(-3.5, -10, 2, 0, Math.PI * 2);
+    ctx.arc(3.5, -10, 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(-4, -10.5, 0.7, 0, Math.PI * 2);
+    ctx.arc(3, -10.5, 0.7, 0, Math.PI * 2);
     ctx.fill();
     // Massive asymmetric crushing claws
     for (const side of [-1, 1]) {
@@ -7584,111 +8820,261 @@ export class CrabEcosystemEngine {
   }
 
   private drawCrabEvolutionVisuals(ctx: CanvasRenderingContext2D, c: Crab) {
-    const pulse = 0.72 + Math.sin(performance.now() * 0.006 + c.legPhase) * 0.28;
+    const pulse = 0.76 + Math.sin(performance.now() * 0.005 + c.legPhase) * 0.24;
     ctx.save();
 
     if (c.evolutionBranch === 'ARMORED') {
-      // Pearlescent carapace rim & dorsal shield plates
-      ctx.strokeStyle = '#FDE68A';
-      ctx.lineWidth = c.evolutionTier >= 2 ? 2.1 : 1.5;
+      ctx.strokeStyle = 'rgba(253, 230, 138, 0.85)';
+      ctx.lineWidth = c.evolutionTier >= 2 ? 1.8 : 1.4;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 12.5, 9, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 12.2, 8.8, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.42)';
-      ctx.beginPath();
-      ctx.moveTo(-6, -4);
-      ctx.lineTo(0, -8);
-      ctx.lineTo(6, -4);
-      ctx.lineTo(4, 3);
-      ctx.lineTo(-4, 3);
-      ctx.closePath();
-      ctx.fill();
-
       if (c.evolutionTier >= 2) {
-        // Lateral chitin spikes + armored crest
-        ctx.fillStyle = '#FBBF24';
-        for (const side of [-1, 1]) {
-          for (let s = 0; s < 3; s++) {
-            const sy = -4 + s * 4;
-            ctx.beginPath();
-            ctx.moveTo(side * 12, sy - 1.5);
-            ctx.lineTo(side * 17.5, sy);
-            ctx.lineTo(side * 12, sy + 1.5);
-            ctx.closePath();
-            ctx.fill();
-          }
-        }
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.45)';
+        ctx.beginPath();
+        ctx.moveTo(-5.5, -3.5);
+        ctx.lineTo(0, -7);
+        ctx.lineTo(5.5, -3.5);
+        ctx.lineTo(3.5, 2.5);
+        ctx.lineTo(-3.5, 2.5);
+        ctx.closePath();
+        ctx.fill();
       }
     } else if (c.evolutionBranch === 'AMPHIBIOUS') {
-      // Iridescent cyan gill vents & rings
-      ctx.strokeStyle = `rgba(56, 189, 248, ${0.85 * pulse})`;
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.8 * pulse})`;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(-5, -1, 3.8, 0, Math.PI * 2);
-      ctx.arc(5, -1, 3.8, 0, Math.PI * 2);
+      ctx.arc(-4.5, -1, 3.2, 0, Math.PI * 2);
+      ctx.arc(4.5, -1, 3.2, 0, Math.PI * 2);
       ctx.stroke();
 
       if (c.evolutionTier >= 2) {
-        // Luminous aqua aura & golden eyestalk tips
-        ctx.strokeStyle = `rgba(34, 211, 238, ${0.55 * pulse})`;
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.ellipse(0, 1, 20, 13.5, 0, 0, Math.PI * 2);
-        ctx.stroke();
-
         ctx.fillStyle = '#FDE68A';
         ctx.beginPath();
-        ctx.arc(-5, -13, 1.8, 0, Math.PI * 2);
-        ctx.arc(5, -13, 1.8, 0, Math.PI * 2);
+        ctx.arc(-5, -13, 1.5, 0, Math.PI * 2);
+        ctx.arc(5, -13, 1.5, 0, Math.PI * 2);
         ctx.fill();
       }
     } else if (c.evolutionBranch === 'AGILE') {
-      // Emerald dorsal chevrons
       ctx.strokeStyle = '#4ADE80';
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(-6, -2);
-      ctx.lineTo(0, -6);
-      ctx.lineTo(6, -2);
-      ctx.moveTo(-5, 3);
-      ctx.lineTo(0, -1);
-      ctx.lineTo(5, 3);
+      ctx.moveTo(-5.5, -2);
+      ctx.lineTo(0, -5.5);
+      ctx.lineTo(5.5, -2);
       ctx.stroke();
 
       if (c.evolutionTier >= 2) {
-        // Bioluminescent emerald aura + jade spots
-        ctx.fillStyle = `rgba(52, 211, 153, ${0.95 * pulse})`;
+        ctx.fillStyle = `rgba(52, 211, 153, ${0.85 * pulse})`;
         ctx.beginPath();
-        ctx.arc(-6, 1, 2, 0, Math.PI * 2);
-        ctx.arc(6, 1, 2, 0, Math.PI * 2);
-        ctx.arc(0, -5, 2.2, 0, Math.PI * 2);
+        ctx.arc(0, -4.5, 2, 0, Math.PI * 2);
         ctx.fill();
-
-        ctx.strokeStyle = `rgba(52, 211, 153, ${0.48 * pulse})`;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.ellipse(0, 1, 19.5, 13, 0, 0, Math.PI * 2);
-        ctx.stroke();
       }
     }
 
     ctx.restore();
   }
 
+  private drawCrabAccessory(ctx: CanvasRenderingContext2D, c: Crab) {
+    ctx.save();
+    const t = performance.now() * 0.0045;
+    switch (c.customAccessory) {
+      case 'PEARL_CROWN': {
+        ctx.fillStyle = '#FBBF24';
+        ctx.strokeStyle = '#78350F';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(-5.5, -5.5);
+        ctx.lineTo(-4.5, -10.5);
+        ctx.lineTo(-1.5, -7.8);
+        ctx.lineTo(0, -12);
+        ctx.lineTo(1.5, -7.8);
+        ctx.lineTo(4.5, -10.5);
+        ctx.lineTo(5.5, -5.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#FDF2F8';
+        ctx.beginPath();
+        ctx.arc(0, -9.5, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'SEA_FLOWER': {
+        ctx.translate(-5.5, -5.5);
+        ctx.fillStyle = '#F9A8D4';
+        for (let p = 0; p < 5; p++) {
+          const a = (p / 5) * Math.PI * 2 + t * 0.2;
+          ctx.beginPath();
+          ctx.ellipse(Math.cos(a) * 2.6, Math.sin(a) * 2.6, 2, 1.3, a, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#FDE68A';
+        ctx.beginPath();
+        ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'MINI_LANTERN': {
+        const sway = Math.sin(t + c.patternSeed * 6) * 1.4;
+        ctx.strokeStyle = '#E6D5B8';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(2, -5);
+        ctx.quadraticCurveTo(9, -15, 11 + sway, -12);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(103, 232, 249, 0.35)';
+        ctx.beginPath();
+        ctx.arc(11 + sway, -11, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#A5F3FC';
+        ctx.beginPath();
+        ctx.arc(11 + sway, -11, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'MYSTIC_HORNS': {
+        ctx.fillStyle = 'rgba(196, 181, 253, 0.85)';
+        ctx.strokeStyle = '#EDE9FE';
+        ctx.lineWidth = 0.9;
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(side * 4, -5);
+          ctx.quadraticCurveTo(side * 9, -14, side * 12, -16);
+          ctx.quadraticCurveTo(side * 8, -10, side * 6.5, -4);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'STAR_CAPE': {
+        ctx.translate(0, 0.5);
+        ctx.fillStyle = '#FDBA74';
+        ctx.strokeStyle = '#9A3412';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 5.2 : 2.3;
+          const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'KELP_SCARF': {
+        ctx.fillStyle = '#34D399';
+        ctx.strokeStyle = '#065F46';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.ellipse(0, 4.5, 9.2, 3.1, 0, 0.1, Math.PI - 0.1);
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = '#10B981';
+        ctx.stroke();
+        // Trailing scarf ribbon
+        ctx.fillStyle = '#6EE7B7';
+        ctx.beginPath();
+        ctx.moveTo(4.5, 5.2);
+        ctx.quadraticCurveTo(9.5, 7 + Math.sin(t * 1.6) * 1.4, 8.5, 11.5);
+        ctx.lineTo(5.2, 10.2);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'PIRATE_BANDANA': {
+        ctx.fillStyle = '#DC2626';
+        ctx.strokeStyle = '#7F1D1D';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(-8.5, -3.5);
+        ctx.quadraticCurveTo(0, -10.5, 8.5, -3.5);
+        ctx.quadraticCurveTo(0, -1.5, -8.5, -3.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Knot + fluttering ribbon tails
+        ctx.fillStyle = '#FCA5A5';
+        ctx.beginPath();
+        ctx.arc(-8.5, -3.5, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#DC2626';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-9, -3.5);
+        ctx.lineTo(-13.5, -5.5 + Math.sin(t * 2) * 1.1);
+        ctx.moveTo(-9, -3.5);
+        ctx.lineTo(-13, -1 + Math.cos(t * 2) * 1.1);
+        ctx.stroke();
+        break;
+      }
+      case 'CAPTAIN_HAT': {
+        // Navy visor + gold emblem
+        ctx.fillStyle = '#1E3A8A';
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.ellipse(0, -5.2, 8.5, 3.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#1D4ED8';
+        ctx.beginPath();
+        ctx.roundRect(-6.5, -11.2, 13, 6.2, 2.8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FBBF24';
+        ctx.fillRect(-6, -6.4, 12, 1.4);
+        ctx.beginPath();
+        ctx.arc(0, -8.6, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'SHELL_CLOAK': {
+        ctx.fillStyle = 'rgba(249, 168, 212, 0.78)';
+        ctx.strokeStyle = '#BE185D';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(-7.5, -2.5);
+        ctx.quadraticCurveTo(-13, 5.5, -8.5, 11.5);
+        ctx.quadraticCurveTo(0, 14, 8.5, 11.5);
+        ctx.quadraticCurveTo(13, 5.5, 7.5, -2.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Pearl clasp
+        ctx.fillStyle = '#FDE68A';
+        ctx.beginPath();
+        ctx.arc(0, -2.2, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
   private drawWalkingLegs(ctx: CanvasRenderingContext2D, c: Crab, color: string) {
+    const subm = c.submersion ?? 0;
+    const swimP = c.swimPhase ?? c.legPhase;
     ctx.strokeStyle = color;
     ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     for (let side = -1; side <= 1; side += 2) {
       for (let leg = 0; leg < 4; leg++) {
-        const swing = Math.sin(c.legPhase + leg * 1.4 + (side > 0 ? Math.PI : 0)) * 3.2;
+        const walkSwing = Math.sin(c.legPhase + leg * 1.4 + (side > 0 ? Math.PI : 0)) * 3.2;
+        const swimSweep = Math.sin(swimP - leg * 0.85 + (side > 0 ? 0.45 : 0)) * 5.8;
+        const swing = walkSwing * (1 - subm) + swimSweep * subm;
         const bx = side * 9;
         const by = -4 + leg * 3.2;
-        const mx = side * (16 + leg * 0.6);
-        const my = by - 2 + swing * 0.4;
-        const tx = side * (19 + (leg === 1 || leg === 2 ? 2 : 0));
-        const ty = by + 5 + swing;
+        const mx = side * (16 + leg * 0.6 + subm * 2.2);
+        const my = by - 2 + swing * 0.45;
+        const tx = side * (19 + (leg === 1 || leg === 2 ? 2 : 0) + subm * 3.4);
+        const ty = by + 5 + swing + subm * 2.6;
         ctx.beginPath();
         ctx.moveTo(bx, by);
         ctx.lineTo(mx, my);
@@ -7726,8 +9112,13 @@ export class CrabEcosystemEngine {
     ctx.stroke();
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.arc(-5, -13.5, 1.8, 0, Math.PI * 2);
-    ctx.arc(5, -13.5, 1.8, 0, Math.PI * 2);
+    ctx.arc(-5, -13.5, 2.0, 0, Math.PI * 2);
+    ctx.arc(5, -13.5, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(-5.5, -14, 0.7, 0, Math.PI * 2);
+    ctx.arc(4.5, -14, 0.7, 0, Math.PI * 2);
     ctx.fill();
 
     const isDancing = c.behavior === 'WAVING' || c.behavior === 'COURTING';
@@ -7785,8 +9176,13 @@ export class CrabEcosystemEngine {
 
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.arc(-5, -10, 2, 0, Math.PI * 2);
-    ctx.arc(5, -10, 2, 0, Math.PI * 2);
+    ctx.arc(-5, -10, 2.1, 0, Math.PI * 2);
+    ctx.arc(5, -10, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(-5.5, -10.5, 0.75, 0, Math.PI * 2);
+    ctx.arc(4.5, -10.5, 0.75, 0, Math.PI * 2);
     ctx.fill();
 
     for (const side of [-1, 1]) {
@@ -7835,8 +9231,13 @@ export class CrabEcosystemEngine {
     ctx.fill();
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.arc(2, -10 + hermitBob * 0.5, 1.6, 0, Math.PI * 2);
-    ctx.arc(6, -10 + hermitBob * 0.5, 1.6, 0, Math.PI * 2);
+    ctx.arc(2, -10 + hermitBob * 0.5, 1.8, 0, Math.PI * 2);
+    ctx.arc(6, -10 + hermitBob * 0.5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(1.6, -10.4 + hermitBob * 0.5, 0.65, 0, Math.PI * 2);
+    ctx.arc(5.6, -10.4 + hermitBob * 0.5, 0.65, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -7867,6 +9268,11 @@ export class CrabEcosystemEngine {
     ctx.beginPath();
     ctx.ellipse(-5, -16, 2.2, 3, 0, 0, Math.PI * 2);
     ctx.ellipse(5, -16, 2.2, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(-5.6, -16.8, 0.75, 0, Math.PI * 2);
+    ctx.arc(4.4, -16.8, 0.75, 0, Math.PI * 2);
     ctx.fill();
 
     for (const side of [-1, 1]) {
@@ -7904,8 +9310,13 @@ export class CrabEcosystemEngine {
 
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.arc(-5, -9, 1.9, 0, Math.PI * 2);
-    ctx.arc(5, -9, 1.9, 0, Math.PI * 2);
+    ctx.arc(-5, -9, 2.0, 0, Math.PI * 2);
+    ctx.arc(5, -9, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(-5.5, -9.5, 0.7, 0, Math.PI * 2);
+    ctx.arc(4.5, -9.5, 0.7, 0, Math.PI * 2);
     ctx.fill();
 
     for (const side of [-1, 1]) {
@@ -7933,8 +9344,13 @@ export class CrabEcosystemEngine {
 
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.arc(-5, -11, 2.1, 0, Math.PI * 2);
-    ctx.arc(5, -11, 2.1, 0, Math.PI * 2);
+    ctx.arc(-5, -11, 2.2, 0, Math.PI * 2);
+    ctx.arc(5, -11, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.arc(-5.5, -11.5, 0.75, 0, Math.PI * 2);
+    ctx.arc(4.5, -11.5, 0.75, 0, Math.PI * 2);
     ctx.fill();
 
     const leftLift = c.behavior === 'COURTING' ? Math.sin(c.wavePhase + Math.PI) * 4 - 3.5 : 0;
@@ -8144,29 +9560,34 @@ export class CrabEcosystemEngine {
 
   private renderTerrariumRoomBackdrop(ctx: CanvasRenderingContext2D, b: MapBounds) {
     ctx.save();
-    // Indoor workbench / wooden tabletop surface
-    const tableGrad = ctx.createLinearGradient(0, 0, 0, WORLD_H);
-    tableGrad.addColorStop(0, '#1B1410');
-    tableGrad.addColorStop(0.35, '#291E17');
-    tableGrad.addColorStop(1, '#1F1712');
+    const theme = TERRARIUM_STYLES[this.activeTerrariumStyle] ?? TERRARIUM_STYLES.CLASSIC_WOOD;
+    // Indoor workbench / tabletop surface extending cleanly across tall portrait viewports
+    const padX = 800;
+    const padY = 1200;
+    const fullW = WORLD_W + padX * 2;
+    const fullH = WORLD_H + padY * 2;
+    const tableGrad = ctx.createLinearGradient(0, -padY, 0, WORLD_H + padY);
+    tableGrad.addColorStop(0, theme.tableStops[0]);
+    tableGrad.addColorStop(0.5, theme.tableStops[1]);
+    tableGrad.addColorStop(1, theme.tableStops[2]);
     ctx.fillStyle = tableGrad;
-    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    ctx.fillRect(-padX, -padY, fullW, fullH);
 
-    // Wood table planks & grain lines
+    // Table planks & subtle grain lines
     ctx.strokeStyle = 'rgba(10, 7, 5, 0.35)';
     ctx.lineWidth = 2;
-    for (let y = 72; y < WORLD_H; y += 92) {
+    for (let y = -padY + 40; y < WORLD_H + padY; y += 92) {
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(WORLD_W, y);
+      ctx.moveTo(-padX, y);
+      ctx.lineTo(WORLD_W + padX, y);
       ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(182, 138, 96, 0.055)';
+    ctx.strokeStyle = `${theme.accentHex}12`;
     ctx.lineWidth = 1.4;
-    for (let y = 26; y < WORLD_H; y += 34) {
+    for (let y = -padY + 26; y < WORLD_H + padY; y += 34) {
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.bezierCurveTo(WORLD_W * 0.3, y + 6, WORLD_W * 0.7, y - 6, WORLD_W, y + 2);
+      ctx.moveTo(-padX, y);
+      ctx.bezierCurveTo(WORLD_W * 0.3, y + 6, WORLD_W * 0.7, y - 6, WORLD_W + padX, y + 2);
       ctx.stroke();
     }
 
@@ -8174,10 +9595,10 @@ export class CrabEcosystemEngine {
     const cx = (b.minX + b.maxX) * 0.5;
     const cy = (b.minY + b.maxY) * 0.5;
     const lampGlow = ctx.createRadialGradient(cx, b.minY - 20, 40, cx, cy, (b.maxX - b.minX) * 0.75);
-    lampGlow.addColorStop(0, 'rgba(254, 240, 199, 0.16)');
+    lampGlow.addColorStop(0, theme.lampGlow);
     lampGlow.addColorStop(1, 'rgba(254, 240, 199, 0)');
     ctx.fillStyle = lampGlow;
-    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    ctx.fillRect(-padX, -padY, fullW, fullH);
 
     // Drop shadow cast by the glass terrarium onto the table
     const w = b.maxX - b.minX;
@@ -8192,7 +9613,7 @@ export class CrabEcosystemEngine {
   private renderTerrariumEnclosure(ctx: CanvasRenderingContext2D, b: MapBounds) {
     const w = b.maxX - b.minX;
     const h = b.maxY - b.minY;
-    const style = HABITAT_TIERS[this.habitatTier].enclosureStyle;
+    const theme = TERRARIUM_STYLES[this.activeTerrariumStyle] ?? TERRARIUM_STYLES.CLASSIC_WOOD;
     ctx.save();
 
     // 3D front cutaway wall showing layered terrarium substrate (sand, peat humus, drainage gravel)
@@ -8215,25 +9636,20 @@ export class CrabEcosystemEngine {
     // Translucent glass pane over cutaway
     ctx.fillStyle = 'rgba(186, 230, 253, 0.18)';
     ctx.fillRect(b.minX, cutY, w, cutH);
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.52)';
+    ctx.strokeStyle = theme.glassStroke;
     ctx.lineWidth = 2;
     ctx.strokeRect(b.minX, cutY, w, cutH);
 
     // Glass wall reflections & frame border
-    ctx.strokeStyle = 'rgba(186, 230, 253, 0.44)';
+    ctx.strokeStyle = theme.glassStroke;
     ctx.lineWidth = 6;
     ctx.strokeRect(b.minX, b.minY, w, h);
 
-    const frameColor =
-      style === 'ROCK_POOL' ? '#4B5563' : style === 'MANGROVE_PEN' ? '#7C5438' : '#6D482F';
-    const cornerColor =
-      style === 'ROCK_POOL' ? '#1F2937' : '#4A2F1D';
-
-    ctx.strokeStyle = frameColor;
+    ctx.strokeStyle = theme.frameColor;
     ctx.lineWidth = 4;
     ctx.strokeRect(b.minX - 3, b.minY - 3, w + 6, h + cutH + 6);
 
-    ctx.fillStyle = cornerColor;
+    ctx.fillStyle = theme.cornerColor;
     const corners = [
       [b.minX - 7, b.minY - 7],
       [b.maxX - 2, b.minY - 7],
@@ -8267,7 +9683,7 @@ export class CrabEcosystemEngine {
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = this.timeOfDay >= 0.78 ? 'rgba(96, 165, 250, 0.7)' : 'rgba(254, 240, 138, 0.85)';
+    ctx.fillStyle = this.timeOfDay >= 0.78 ? theme.lampBarNight : theme.lampBarDay;
     ctx.fillRect(hoodX + 12, b.minY - 4, hoodW - 24, 3);
 
     ctx.restore();
@@ -8306,7 +9722,12 @@ export class CrabEcosystemEngine {
   }
 
   private renderLockedMistBorder(ctx: CanvasRenderingContext2D) {
-    const style = HABITAT_TIERS[this.habitatTier].enclosureStyle;
+    const style =
+      this.mapLevel >= 4
+        ? 'OPEN_ESTUARY'
+        : this.mapLevel === 1
+        ? 'ROCK_POOL'
+        : 'MANGROVE_PEN';
     if (this.mapLevel >= 4 && style === 'OPEN_ESTUARY') return;
 
     const b = this.getCurrentBounds();
@@ -8316,9 +9737,7 @@ export class CrabEcosystemEngine {
 
     if (this.mapLevel < 4) {
       ctx.fillStyle =
-        style === 'GLASS_TERRARIUM'
-          ? 'rgba(9, 26, 31, 0.72)'
-          : style === 'ROCK_POOL'
+        style === 'ROCK_POOL'
           ? 'rgba(13, 32, 38, 0.64)'
           : 'rgba(13, 40, 46, 0.56)';
       ctx.fillRect(0, 0, WORLD_W, b.minY);
@@ -8327,36 +9746,8 @@ export class CrabEcosystemEngine {
       ctx.fillRect(b.maxX, b.minY, WORLD_W - b.maxX, h);
     }
 
-    if (style === 'GLASS_TERRARIUM') {
-      // Captive glass tank walls + warm wood trim
-      ctx.strokeStyle = 'rgba(186, 230, 253, 0.45)';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(b.minX, b.minY, w, h);
-
-      ctx.strokeStyle = '#7C5438';
-      ctx.lineWidth = 3.5;
-      ctx.strokeRect(b.minX - 3, b.minY - 3, w + 6, h + 6);
-
-      // Corner joints & subtle glass reflection streak
-      ctx.fillStyle = '#5C3B24';
-      const corners = [
-        [b.minX - 6, b.minY - 6],
-        [b.maxX - 2, b.minY - 6],
-        [b.minX - 6, b.maxY - 2],
-        [b.maxX - 2, b.maxY - 2],
-      ];
-      for (const [cx, cy] of corners) {
-        ctx.fillRect(cx, cy, 8, 8);
-      }
-
-      ctx.strokeStyle = 'rgba(224, 242, 254, 0.18)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(b.minX + 18, b.minY + 12);
-      ctx.lineTo(b.minX + 86, b.minY + 12);
-      ctx.stroke();
-    } else if (style === 'ROCK_POOL') {
-      // Slate rock wall border around captive tide pool
+    if (style === 'ROCK_POOL') {
+      // Slate rock wall border around beach tide pool
       ctx.strokeStyle = '#4B5563';
       ctx.lineWidth = 7;
       ctx.strokeRect(b.minX, b.minY, w, h);

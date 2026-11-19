@@ -99,6 +99,10 @@ export interface CrabRosterEntry {
   needs: ('HAMBRE' | 'SED' | 'SALUD' | 'ATRAPADO' | 'MUDA' | 'CONCHA' | 'HONGO')[];
   burrowed: boolean;
   isFavorite: boolean;
+  hasCustomLook?: boolean;
+  customGlaze?: string | null;
+  customAccessory?: CrabAccessory;
+  customAura?: CrabAura;
 }
 
 export interface GameCounters {
@@ -121,9 +125,40 @@ export type MapLevel = 1 | 2 | 3 | 4;
 
 export type HabitatTier = 1 | 2 | 3 | 4;
 
+export type HabitatMode = 'TERRARIUM' | 'BEACH';
+
 export type EvolutionBranch = 'NONE' | 'ARMORED' | 'AMPHIBIOUS' | 'AGILE';
 export type EvolutionFocus = 'AUTO' | 'ARMORED' | 'AMPHIBIOUS' | 'AGILE';
 export type EvolutionTier = 0 | 1 | 2;
+
+export type CosmeticRarity = 'COMUN' | 'RARO' | 'EPICO' | 'LEGENDARIO';
+
+export type CrabAccessory =
+  | 'NONE'
+  | 'PEARL_CROWN'
+  | 'SEA_FLOWER'
+  | 'MINI_LANTERN'
+  | 'MYSTIC_HORNS'
+  | 'STAR_CAPE'
+  | 'PIRATE_BANDANA'
+  | 'CAPTAIN_HAT'
+  | 'KELP_SCARF'
+  | 'SHELL_CLOAK';
+
+export type CrabAura =
+  | 'NONE'
+  | 'MOONLIGHT'
+  | 'STARDUST'
+  | 'ABYSSAL'
+  | 'CHERRY_TIDE'
+  | 'EMERALD_SEA';
+
+export type TerrariumStyleId =
+  | 'CLASSIC_WOOD'
+  | 'SLATE_GROTTO'
+  | 'BOTANIC_OAK'
+  | 'MOON_REEF'
+  | 'CORAL_PALACE';
 
 export type ShopItemId =
   | 'EXPAND_MAP'
@@ -212,6 +247,14 @@ export interface Crab {
   alertCooldown: number;
   stepAccum: number;
   stepSide: number;
+  customGlaze: string | null;
+  customAccessory: CrabAccessory;
+  customAura: CrabAura;
+  submersion?: number;
+  wetTimer?: number;
+  swimPhase?: number;
+  waterPitch?: number;
+  entrySplashCd?: number;
 }
 
 export type BurrowKind = 'REST' | 'MOLT' | 'TRAPPED' | 'ABANDONED';
@@ -382,7 +425,15 @@ export interface SelectedInspect {
     bond: number;
     bondLabel: string;
     bondPerk: string;
+    favoriteFood: FoodKind;
     favoriteFoodLabel: string;
+    favoriteFoodCost: number;
+    moodVoice: string;
+    evolutionBranch: EvolutionBranch;
+    evolutionTier: EvolutionTier;
+    customGlaze: string | null;
+    customAccessory: CrabAccessory;
+    customAura: CrabAura;
     isFavorite: boolean;
     biography: string[];
     careCooldown: number;
@@ -398,7 +449,8 @@ export type CrabLogCategory =
   | 'RESCATE'
   | 'DEPREDADOR'
   | 'ECOSISTEMA'
-  | 'DESPEDIDA';
+  | 'DESPEDIDA'
+  | 'LOGRO';
 
 export interface CrabLogEntry {
   id: string;
@@ -429,12 +481,17 @@ export interface HudSnapshot {
   weatherTimer: number;
   mapLevel: MapLevel;
   habitatTier: HabitatTier;
+  activeHabitat: HabitatMode;
   prestigeCycles: number;
   canAdvanceHabitat: boolean;
   habitatAdvanceCost: number;
   nacarMultiplier: number;
   difficultyMultiplier: number;
   crabCount: number;
+  terrariumCount: number;
+  terrariumMaxPopulation: number;
+  beachCount: number;
+  beachMaxPopulation: number;
   burrowedCount: number;
   speciesPresent: number;
   unlockedSpecies: CrabSpecies[];
@@ -475,6 +532,113 @@ export interface HudSnapshot {
   timeScale: number;
   maxPopulation: number;
   carryingName: string | null;
+  achievements: AchievementsSnapshot;
+  inventory: InventorySnapshot;
+}
+
+export interface StoredCrab {
+  crab: Crab;
+  storedAtDay: number;
+}
+
+export interface StoredCrabEntry {
+  id: string;
+  name: string;
+  species: CrabSpecies;
+  sex: 'M' | 'F';
+  stage: LifeStage;
+  personality: Personality;
+  bond: number;
+  health: number;
+  isFavorite: boolean;
+  evolutionBranch: EvolutionBranch;
+  evolutionTier: EvolutionTier;
+  customGlaze: string | null;
+  customAccessory: CrabAccessory;
+  customAura: CrabAura;
+  storedAtDay: number;
+}
+
+export type ChestItemCategory = 'GLAZE' | 'ACCESSORY' | 'AURA' | 'TERRARIUM' | 'JACKPOT';
+
+export interface ChestReward {
+  id: string;
+  category: ChestItemCategory;
+  itemId: string;
+  title: string;
+  subtitle: string;
+  rarity: CosmeticRarity;
+  accentHex: string;
+  isDuplicate: boolean;
+  bonusPearls: number;
+  bonusNacar: number;
+}
+
+export interface InventorySnapshot {
+  chestsAvailable: number;
+  chestPearlsCost: number;
+  chestNacarCost: number;
+  unlockedGlazes: string[];
+  unlockedAccessories: CrabAccessory[];
+  unlockedAuras: CrabAura[];
+  unlockedTerrariums: TerrariumStyleId[];
+  activeTerrariumStyle: TerrariumStyleId;
+  storedCrabs: StoredCrabEntry[];
+  terrariumCrabs: StoredCrabEntry[];
+  beachCrabs: StoredCrabEntry[];
+  pendingChestReward: ChestReward | null;
+  totalUnlockedCosmetics: number;
+  totalCosmeticsPool: number;
+}
+
+export type AchievementCategory = 'MUDAS' | 'ESPECIES' | 'ECOSISTEMA' | 'CUIDADO';
+
+export type AchievementId =
+  | 'MOLT_1'
+  | 'MOLT_10'
+  | 'MOLT_25'
+  | 'RARE_SPECIES_1'
+  | 'RARE_SPECIES_ALL'
+  | 'ALL_SPECIES'
+  | 'ECO_HEALTH_95'
+  | 'ECO_HEALTH_100'
+  | 'RESCUES_5'
+  | 'EXCAVATIONS_15'
+  | 'BOND_100'
+  | 'EVOLUTION_3'
+  | 'BEACH_MODE';
+
+export interface AchievementStats {
+  totalMolts: number;
+  rareSpeciesDiscovered: number;
+  totalSpeciesDiscovered: number;
+  maxEcosystemHealth: number;
+  totalRescues: number;
+  totalExcavations: number;
+  maxBond: number;
+  evolutionNodesCount: number;
+  maxHabitatTier: number;
+}
+
+export interface AchievementSnapshotItem {
+  id: AchievementId;
+  title: string;
+  description: string;
+  category: AchievementCategory;
+  current: number;
+  target: number;
+  unit?: string;
+  rewardPearls: number;
+  unlocked: boolean;
+  unlockedAt: number | null;
+}
+
+export interface AchievementsSnapshot {
+  items: AchievementSnapshotItem[];
+  unlockedCount: number;
+  totalCount: number;
+  stats: AchievementStats;
+  recentUnlock: { id: AchievementId; title: string; rewardPearls: number } | null;
 }
 
 export interface ShopItemState {

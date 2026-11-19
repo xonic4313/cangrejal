@@ -62,15 +62,15 @@ export function TutorialCoach({ stepIndex, onSkip }: TutorialCoachProps) {
   const step = TUTORIAL_STEPS[stepIndex];
   if (!step) return null;
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-[9.5rem] z-[15] flex justify-center px-4">
-      <div className="pointer-events-auto max-w-md rounded-xl bg-[#0E2429]/95 border border-[#FDE68A]/40 px-4 py-3 text-[#F7F1E5] shadow-lg">
-        <div className="flex items-start gap-3">
-          <Lightbulb className="w-5 h-5 text-[#FDE68A] shrink-0 mt-0.5" />
-          <div className="flex-1">
+    <div className="pointer-events-none absolute inset-x-0 top-[5.75rem] sm:top-[4.5rem] md:top-16 z-[15] flex justify-center px-3 sm:px-4">
+      <div className="pointer-events-auto w-full max-w-[min(28rem,calc(100vw-1.5rem))] rounded-xl bg-[#0E2429]/92 backdrop-blur-sm border border-[#FDE68A]/35 px-3 py-2 sm:px-3.5 sm:py-2.5 text-[#F7F1E5] shadow-lg">
+        <div className="flex items-start gap-2.5">
+          <Lightbulb className="w-4 h-4 text-[#FDE68A] shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-[#FDE68A]">
+              <div className="text-xs font-semibold text-[#FDE68A]">
                 {step.title}
-                <span className="ml-2 font-mono text-[11px] text-[#E6D5B8]/60">
+                <span className="ml-2 font-mono text-[10px] text-[#E6D5B8]/60">
                   {stepIndex + 1}/{TUTORIAL_STEPS.length}
                 </span>
               </div>
@@ -79,12 +79,12 @@ export function TutorialCoach({ stepIndex, onSkip }: TutorialCoachProps) {
                 onClick={onSkip}
                 aria-label="Omitir tutorial"
                 title="Omitir tutorial"
-                className="p-0.5 rounded text-[#E6D5B8]/60 hover:text-[#F7F1E5] cursor-pointer"
+                className="-mr-1 -mt-1 flex items-center justify-center w-8 h-8 rounded-md text-[#E6D5B8]/65 hover:text-[#F7F1E5] cursor-pointer shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <p className="mt-1 text-xs text-[#E6D5B8]/90 leading-relaxed">{step.body}</p>
+            <p className="mt-0.5 text-[11px] text-[#E6D5B8]/88 leading-snug">{step.body}</p>
           </div>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import type {
+  CosmeticRarity,
   CrabSpecies,
   DecorKind,
   EvolutionBranch,
@@ -9,6 +10,7 @@ import type {
   MapLevel,
   SeasonType,
   ShopItemId,
+  TerrariumStyleId,
   TidePhase,
   WeatherType,
 } from './types';
@@ -360,45 +362,153 @@ export interface HabitatTierInfo {
 export const HABITAT_TIERS: Record<HabitatTier, HabitatTierInfo> = {
   1: {
     tier: 1,
-    name: 'Terrario de Cristal',
-    subtitle: 'Hábitat 1 · Recinto de mesa cerrado',
+    name: 'Santuario Costero',
+    subtitle: 'Nivel ecológico 1 · Terrario y Playa activos',
     description:
-      'Un pequeño terrario de vidrio con sustrato húmedo, musgo y una poza de agua dulce-salobre. Amplíalo y evoluciona la colonia antes de llegar al modo playa.',
+      'Tu terrario de cristal alberga una colonia íntima y la costa abierta acoge más ejemplares. Amplía cada hábitat para hacer crecer el santuario.',
     advanceCost: 110,
     nacarBonusLabel: 'Base ×1.0',
     enclosureStyle: 'GLASS_TERRARIUM',
   },
   2: {
     tier: 2,
-    name: 'Terrario Panorámico Rocoso',
-    subtitle: 'Hábitat 2 · Vivero con poza de pizarra',
+    name: 'Reserva Rocosa',
+    subtitle: 'Nivel ecológico 2 · Ecosistema fortalecido',
     description:
-      'Un terrario más ancho con paredes de pizarra y una poza más honda. Reinicia la expansión desde el nivel inicial con +25% nácar permanente y mudas más rápidas.',
+      'Desbloquea al Cangrejo Decorador y otorga +25% de nácar permanente, mudas más vigorosas y mayor capacidad en la playa.',
     advanceCost: 165,
     nacarBonusLabel: 'Legado ×1.25',
     enclosureStyle: 'ROCK_POOL',
   },
   3: {
     tier: 3,
-    name: 'Gran Vivero de Manglar',
-    subtitle: 'Hábitat 3 · Terrario botánico húmedo',
+    name: 'Vivero de Manglar',
+    subtitle: 'Nivel ecológico 3 · Biodiversidad tropical',
     description:
-      'Un amplio vivero bioactivo interior con madera, musgo abundante y poza cristalina. El último paso antes de desbloquear el Modo Playa en la costa.',
+      'Habilita al legendario Cangrejo de los Cocos con +50% de nácar permanente en Terrario y Playa.',
     advanceCost: 220,
     nacarBonusLabel: 'Legado ×1.50',
     enclosureStyle: 'MANGROVE_PEN',
   },
   4: {
     tier: 4,
-    name: 'Modo Playa y Estuario',
-    subtitle: 'Hábitat 4 · Costa abierta desbloqueada',
+    name: 'Estuario Maestro',
+    subtitle: 'Nivel ecológico 4 · Santuario en plenitud',
     description:
-      '¡Modo Playa desbloqueado! Los cangrejos viven ahora en la playa costera real con oleaje de mareas, tormentas de verano y aves costeras, con +75% nácar permanente.',
+      'Máximo esplendor del santuario con +75% de nácar permanente, playa amplia y cambio libre entre Terrario y Playa.',
     advanceCost: 260,
     nacarBonusLabel: 'Legado ×1.75+',
     enclosureStyle: 'OPEN_ESTUARY',
   },
 };
+
+export interface TerrariumStyleInfo {
+  id: TerrariumStyleId;
+  name: string;
+  subtitle: string;
+  description: string;
+  rarity: CosmeticRarity;
+  accentHex: string;
+  frameColor: string;
+  cornerColor: string;
+  glassStroke: string;
+  tableStops: [string, string, string];
+  lampGlow: string;
+  lampBarDay: string;
+  lampBarNight: string;
+  unlockHint: string;
+}
+
+export const TERRARIUM_STYLES: Record<TerrariumStyleId, TerrariumStyleInfo> = {
+  CLASSIC_WOOD: {
+    id: 'CLASSIC_WOOD',
+    name: 'Cristal y Cedro',
+    subtitle: 'Terrario clásico de taller',
+    description: 'Cristal transparente con moldura de madera cálida sobre mesa de estudio.',
+    rarity: 'COMUN',
+    accentHex: '#D9A066',
+    frameColor: '#6D482F',
+    cornerColor: '#4A2F1D',
+    glassStroke: 'rgba(186, 230, 253, 0.44)',
+    tableStops: ['#140E0B', '#291E17', '#140E0B'],
+    lampGlow: 'rgba(254, 240, 199, 0.16)',
+    lampBarDay: 'rgba(254, 240, 138, 0.85)',
+    lampBarNight: 'rgba(96, 165, 250, 0.7)',
+    unlockHint: 'Disponible siempre',
+  },
+  SLATE_GROTTO: {
+    id: 'SLATE_GROTTO',
+    name: 'Gruta de Pizarra',
+    subtitle: 'Terrario rocoso de poza',
+    description: 'Bisel de piedra pizarra oscura con cristal frío y luz mineral de cueva.',
+    rarity: 'RARO',
+    accentHex: '#67E8F9',
+    frameColor: '#475569',
+    cornerColor: '#1E293B',
+    glassStroke: 'rgba(103, 232, 249, 0.45)',
+    tableStops: ['#0B1117', '#16202B', '#090E14'],
+    lampGlow: 'rgba(165, 243, 252, 0.18)',
+    lampBarDay: 'rgba(165, 243, 252, 0.86)',
+    lampBarNight: 'rgba(56, 189, 248, 0.72)',
+    unlockHint: 'Disponible siempre',
+  },
+  BOTANIC_OAK: {
+    id: 'BOTANIC_OAK',
+    name: 'Vivero Botánico',
+    subtitle: 'Invernadero de roble y musgo',
+    description: 'Marco de roble vivo con reflejos verdosos y lámpara de crecimiento foliar.',
+    rarity: 'RARO',
+    accentHex: '#6EE7B7',
+    frameColor: '#4D6B4A',
+    cornerColor: '#2E432D',
+    glassStroke: 'rgba(167, 243, 208, 0.44)',
+    tableStops: ['#0D1610', '#18291E', '#0B130E'],
+    lampGlow: 'rgba(187, 247, 208, 0.18)',
+    lampBarDay: 'rgba(167, 243, 208, 0.86)',
+    lampBarNight: 'rgba(52, 211, 153, 0.72)',
+    unlockHint: 'Disponible siempre',
+  },
+  MOON_REEF: {
+    id: 'MOON_REEF',
+    name: 'Arrecife Lunar',
+    subtitle: 'Terrario nocturno bioluminiscente',
+    description: 'Bisel nocturno azul índigo con destellos lunares y cristal zafiro.',
+    rarity: 'EPICO',
+    accentHex: '#C4B5FD',
+    frameColor: '#4338CA',
+    cornerColor: '#1E1B4B',
+    glassStroke: 'rgba(196, 181, 253, 0.48)',
+    tableStops: ['#0B0D1B', '#181B36', '#090B17'],
+    lampGlow: 'rgba(196, 181, 253, 0.2)',
+    lampBarDay: 'rgba(221, 214, 254, 0.86)',
+    lampBarNight: 'rgba(167, 139, 250, 0.85)',
+    unlockHint: 'Disponible siempre',
+  },
+  CORAL_PALACE: {
+    id: 'CORAL_PALACE',
+    name: 'Palacio Nacarado',
+    subtitle: 'Edición real de coral rosa y oro',
+    description: 'Moldura de oro rosa y nácar marino con iluminación cálida de arrecife.',
+    rarity: 'LEGENDARIO',
+    accentHex: '#F9A8D4',
+    frameColor: '#9D4E63',
+    cornerColor: '#5B2333',
+    glassStroke: 'rgba(251, 207, 232, 0.5)',
+    tableStops: ['#1A0F14', '#2D1A22', '#150B10'],
+    lampGlow: 'rgba(253, 230, 138, 0.2)',
+    lampBarDay: 'rgba(253, 230, 138, 0.92)',
+    lampBarNight: 'rgba(249, 168, 212, 0.8)',
+    unlockHint: 'Disponible siempre',
+  },
+};
+
+export const TERRARIUM_STYLE_LIST: TerrariumStyleInfo[] = [
+  TERRARIUM_STYLES.CLASSIC_WOOD,
+  TERRARIUM_STYLES.SLATE_GROTTO,
+  TERRARIUM_STYLES.BOTANIC_OAK,
+  TERRARIUM_STYLES.MOON_REEF,
+  TERRARIUM_STYLES.CORAL_PALACE,
+];
 
 export interface EvolutionNodeInfo {
   id: string;
@@ -498,25 +608,25 @@ export const MAP_LEVEL_INFO: Record<
 > = {
   1: {
     name: 'Nivel 1 · Sector Inicial',
-    description: 'Espacio reducido inicial del recinto actual.',
+    description: 'Espacio inicial del recinto actual.',
     upgradeCost: 0,
     maxCrabsBonus: 0,
   },
   2: {
     name: 'Nivel 2 · Zona de Arena Alta',
-    description: 'Amplía el recinto hacia la zona nordeste con nuevos hallazgos y Cangrejo Fantasma.',
+    description: 'Amplía el recinto hacia la arena alta (+1 lugar en Terrario, +2 en Playa) con Cangrejo Fantasma.',
     upgradeCost: 60,
-    maxCrabsBonus: 4,
+    maxCrabsBonus: 2,
   },
   3: {
     name: 'Nivel 3 · Rincón de Manglar',
-    description: 'Amplía el recinto hacia el sector húmedo con sombra natural y Cangrejo de Manglar.',
+    description: 'Abre las raíces húmedas (+1 lugar en Terrario, +2 en Playa) con Cangrejo de Manglar.',
     upgradeCost: 105,
-    maxCrabsBonus: 5,
+    maxCrabsBonus: 4,
   },
   4: {
     name: 'Nivel 4 · Recinto al Máximo',
-    description: 'Desbloquea toda el área del hábitat actual y atrae al Cangrejo Azul.',
+    description: 'Desbloquea toda el área del hábitat (+1 lugar en Terrario, +2 en Playa) y atrae al Cangrejo Azul.',
     upgradeCost: 150,
     maxCrabsBonus: 6,
   },
@@ -535,8 +645,8 @@ export interface ShopCatalogEntry {
 export const SHOP_CATALOG: ShopCatalogEntry[] = [
   {
     id: 'EXPAND_MAP',
-    title: 'Expandir santuario',
-    description: 'Desbloquea la siguiente zona del recinto actual con más espacio, fauna y capacidad.',
+    title: 'Expandir recinto actual',
+    description: 'Hace crecer el área del hábitat actual (+1 espacio en Terrario o +2 en Playa) con nueva fauna.',
     cost: 75,
     currency: 'NACAR',
     category: 'EXPANSION',
