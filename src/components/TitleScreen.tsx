@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import BACKDROP_URL from '../assets/images/crab_sanctuary_title_backdrop_1794965198296.jpg';
+import { PrivacyModal } from './GameModals';
 
 interface TitleScreenProps {
   onStart: () => void;
@@ -11,9 +12,19 @@ interface TitleScreenProps {
 
 export function TitleScreen({ onStart, onContinue, onOpenGuide, onOpenLog, logCount }: TitleScreenProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0F2D33] select-none">
+      <button
+        type="button"
+        onClick={() => setPrivacyOpen(true)}
+        className="absolute top-3 right-3 sm:top-5 sm:right-6 z-20 px-3 py-1.5 min-h-[36px] rounded-md bg-[#0B2025]/70 hover:bg-[#173E46] border border-[#E6D5B8]/20 text-[#E6D5B8]/85 hover:text-[#F7F1E5] text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FDE68A]"
+      >
+        Privacidad
+      </button>
+
+      {privacyOpen && <PrivacyModal onClose={() => setPrivacyOpen(false)} />}
       {!imgFailed ? (
         <img
           src={BACKDROP_URL}

@@ -1,8 +1,79 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Trophy, X } from 'lucide-react';
 import { AchievementBadges } from './AchievementBadges';
 import { SPECIES_GUIDE } from '../game/speciesInfo';
 import type { AchievementCategory, AchievementsSnapshot, HudSnapshot } from '../game/types';
+
+const PRIVACY_POLICY_URL =
+  'https://api.apify.com/v2/key-value-stores/GvJuAgdzzaKBMi7mo/records/privacy-cangrejal.html';
+
+interface PrivacyModalProps {
+  onClose: () => void;
+}
+
+export function PrivacyModal({ onClose }: PrivacyModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#08171A]/80 safe-pad"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="privacy-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl bg-[#0F2D33] border border-[#E6D5B8]/25 p-5 sm:p-7 text-[#F7F1E5] select-text"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <h2 id="privacy-modal-title" className="font-display text-xl sm:text-2xl font-bold text-[#F7F1E5]">
+            Política de privacidad
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar política de privacidad"
+            className="flex items-center justify-center w-11 h-11 rounded-lg bg-[#173E46] hover:bg-[#1E4F59] text-[#F7F1E5] cursor-pointer shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <p className="mt-4 text-sm leading-relaxed text-[#E6D5B8]/90">
+          Cangrejal: Santuario Costero guarda tu partida únicamente en tu dispositivo (localStorage) y no recopila datos
+          personales.
+        </p>
+        <p className="mt-3 text-sm text-[#E6D5B8]/90">
+          Contacto:{' '}
+          <a
+            href="mailto:josemisaelquinterolopez4313@gmail.com"
+            className="underline underline-offset-2 text-[#FDE68A] break-all"
+          >
+            josemisaelquinterolopez4313@gmail.com
+          </a>
+        </p>
+
+        <div className="mt-6">
+          <a
+            href={PRIVACY_POLICY_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-lg bg-[#173E46] hover:bg-[#1E4F59] text-[#F7F1E5] font-medium text-sm transition-colors"
+          >
+            Ver política completa
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface PauseModalProps {
   onResume: () => void;
