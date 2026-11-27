@@ -48,7 +48,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'shop',
     title: 'Haz crecer el santuario',
-    body: 'Abre la Tienda [T] para expandir el recinto y adoptar especies nuevas. Completa los encargos para ganar Perlas.',
+    body: 'Abre Acciones → Tienda [T] para ampliar el recinto o adoptar especies. Revisa Misiones para ganar nácar y Perlas.',
     done: (_h, ctx) => ctx.shopOpened,
   },
 ];
@@ -56,19 +56,24 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
 interface TutorialCoachProps {
   stepIndex: number;
   onSkip: () => void;
+  compact?: boolean;
 }
 
-export function TutorialCoach({ stepIndex, onSkip }: TutorialCoachProps) {
+export function TutorialCoach({ stepIndex, onSkip, compact = false }: TutorialCoachProps) {
   const step = TUTORIAL_STEPS[stepIndex];
   if (!step) return null;
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-[5.75rem] sm:top-[4.5rem] md:top-16 z-[15] flex justify-center px-3 sm:px-4">
-      <div className="pointer-events-auto w-full max-w-[min(28rem,calc(100vw-1.5rem))] rounded-xl bg-[#0E2429]/92 backdrop-blur-sm border border-[#FDE68A]/35 px-3 py-2 sm:px-3.5 sm:py-2.5 text-[#F7F1E5] shadow-lg">
-        <div className="flex items-start gap-2.5">
+    <div className="pointer-events-none flex justify-center w-full px-1 sm:px-2">
+      <div
+        className={`pointer-events-auto w-full max-w-[min(27rem,calc(100vw-1.5rem))] rounded-xl bg-[#0E2429]/92 backdrop-blur-sm border border-[#FDE68A]/35 text-[#F7F1E5] shadow-lg ${
+          compact ? 'px-2.5 py-1.5' : 'px-3 py-2 sm:px-3.5 sm:py-2.5'
+        }`}
+      >
+        <div className="flex items-start gap-2">
           <Lightbulb className="w-4 h-4 text-[#FDE68A] shrink-0 mt-0.5" />
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-[#FDE68A]">
+              <div className="text-xs font-semibold text-[#FDE68A] truncate">
                 {step.title}
                 <span className="ml-2 font-mono text-[10px] text-[#E6D5B8]/60">
                   {stepIndex + 1}/{TUTORIAL_STEPS.length}
@@ -79,7 +84,7 @@ export function TutorialCoach({ stepIndex, onSkip }: TutorialCoachProps) {
                 onClick={onSkip}
                 aria-label="Omitir tutorial"
                 title="Omitir tutorial"
-                className="-mr-1 -mt-1 flex items-center justify-center w-8 h-8 rounded-md text-[#E6D5B8]/65 hover:text-[#F7F1E5] cursor-pointer shrink-0"
+                className="-mr-1 -mt-1 flex items-center justify-center w-7 h-7 rounded-md text-[#E6D5B8]/65 hover:text-[#F7F1E5] cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

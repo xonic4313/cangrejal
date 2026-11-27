@@ -35,6 +35,8 @@ interface CrabCompanionCardProps {
   destMax: number;
   canTransfer: boolean;
   transferBlockedReason?: string;
+  compact?: boolean;
+  cardClassName?: string;
   onCare: () => void;
   onOfferTreat: () => void;
   onCall: () => void;
@@ -67,6 +69,8 @@ export function CrabCompanionCard({
   destMax,
   canTransfer,
   transferBlockedReason,
+  compact = false,
+  cardClassName = '',
   onCare,
   onOfferTreat,
   onCall,
@@ -90,7 +94,11 @@ export function CrabCompanionCard({
 
   if (!crabInfo) {
     return (
-      <div className="pointer-events-auto w-full max-w-[min(21rem,calc(100vw-1.25rem))] sm:w-72 rounded-xl bg-[#0E2429]/86 backdrop-blur-sm border border-[#E6D5B8]/18 p-2.5 sm:p-3 text-[#F7F1E5] shadow-lg max-h-[45dvh] overflow-y-auto">
+      <div
+        className={`pointer-events-auto w-full rounded-xl bg-[#0E2429]/90 backdrop-blur-sm border border-[#E6D5B8]/18 text-[#F7F1E5] shadow-lg overflow-y-auto ${
+          compact ? 'p-2 max-h-[34dvh]' : 'p-2.5 sm:p-3 max-h-[36dvh] sm:max-h-[45dvh]'
+        } ${cardClassName}`}
+      >
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-sm font-semibold text-[#F7F1E5]">{inspect.title}</div>
@@ -139,7 +147,11 @@ export function CrabCompanionCard({
   };
 
   return (
-    <div className="pointer-events-auto w-full max-w-[min(21.5rem,calc(100vw-1.25rem))] sm:w-72 md:w-80 rounded-xl bg-[#0E2429]/88 backdrop-blur-sm border border-[#E6D5B8]/20 p-2.5 sm:p-3 text-[#F7F1E5] shadow-lg max-h-[48dvh] sm:max-h-[64dvh] overflow-y-auto">
+    <div
+      className={`pointer-events-auto w-full rounded-xl bg-[#0E2429]/90 backdrop-blur-sm border border-[#E6D5B8]/20 text-[#F7F1E5] shadow-lg overflow-y-auto ${
+        compact ? 'p-2 max-h-[calc(100dvh-6.25rem)]' : 'p-2.5 sm:p-3 max-h-[38dvh] sm:max-h-[58dvh]'
+      } ${cardClassName}`}
+    >
       {/* Header with portrait + name + quick actions */}
       <div className="flex items-start gap-2.5">
         <CrabAvatar
@@ -183,72 +195,50 @@ export function CrabCompanionCard({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm font-semibold text-[#F7F1E5] truncate">{crabInfo.name}</span>
-                  <span className="text-[11px] font-medium shrink-0" style={{ color: personaAccent }}>
-                    {crabInfo.personalityLabel}
-                  </span>
                 </div>
                 <div className="text-[11px] text-[#E6D5B8]/75 truncate">
-                  {SPECIES_GUIDE[crabInfo.species].commonName} · {inspect.subtitle}
+                  {SPECIES_GUIDE[crabInfo.species].commonName}
                 </div>
               </div>
             )}
 
             <div className="flex items-center gap-0.5 shrink-0">
               {!renaming && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNameDraft(crabInfo.name);
-                      setRenaming(true);
-                    }}
-                    aria-label="Renombrar"
-                    title="Renombrar"
-                    className="p-1 rounded text-[#E6D5B8]/65 hover:text-[#F7F1E5] cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onToggleFavorite(inspect.id)}
-                    aria-label={crabInfo.isFavorite ? 'Quitar de favoritos' : 'Marcar como favorito'}
-                    title="Favorito"
-                    className="p-1 rounded cursor-pointer"
-                  >
-                    <Star
-                      className={`w-3.5 h-3.5 ${
-                        crabInfo.isFavorite ? 'fill-[#FDE68A] text-[#FDE68A]' : 'text-[#E6D5B8]/65 hover:text-[#FDE68A]'
-                      }`}
-                    />
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => onToggleFavorite(inspect.id)}
+                  aria-label={crabInfo.isFavorite ? 'Quitar de favoritos' : 'Marcar como favorito'}
+                  title="Favorito"
+                  className="p-1.5 rounded cursor-pointer"
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${
+                      crabInfo.isFavorite ? 'fill-[#FDE68A] text-[#FDE68A]' : 'text-[#E6D5B8]/60 hover:text-[#FDE68A]'
+                    }`}
+                  />
+                </button>
               )}
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Cerrar tarjeta"
-                className="p-1 rounded text-[#E6D5B8]/65 hover:text-[#F7F1E5] cursor-pointer"
+                className="p-1.5 rounded text-[#E6D5B8]/65 hover:text-[#F7F1E5] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
-          {/* Bond Hearts */}
-          <div className="mt-1.5 flex items-center gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 text-[#FDA4AF] font-semibold">
-              <Hearts bond={crabInfo.bond} />
-              <span>{crabInfo.bondLabel}</span>
+          {/* Bond Hearts & Personality */}
+          <div className="mt-1 flex items-center gap-1.5 text-[11px]">
+            <Hearts bond={crabInfo.bond} />
+            <span className="text-[#E6D5B8]/40" aria-hidden="true">·</span>
+            <span className="font-medium truncate" style={{ color: personaAccent }}>
+              {crabInfo.personalityLabel}
             </span>
           </div>
         </div>
       </div>
-
-      {/* Expressive mood voice */}
-      <p className="mt-2.5 text-xs italic text-[#F7F1E5]/90 leading-snug">“{crabInfo.moodVoice}”</p>
-      {inspect.evolutionLabel && (
-        <div className="mt-1 text-[11px] font-semibold text-[#67E8F9]">Mutación: {inspect.evolutionLabel}</div>
-      )}
 
       {/* Direct Companion Actions */}
       <div className="mt-2 sm:mt-2.5 grid grid-cols-3 gap-1.5">
@@ -318,7 +308,7 @@ export function CrabCompanionCard({
               : 'bg-[#14373E]/65 hover:bg-[#1B4952] text-[#E6D5B8]/85'
           }`}
         >
-          <span>Estado</span>
+          <span>Detalles</span>
           {panel === 'VITALS' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
         {(() => {
@@ -353,7 +343,7 @@ export function CrabCompanionCard({
       </div>
 
       {panel === 'CUSTOMIZE' && (
-        <div className="mt-2.5 pt-2 border-t border-[#E6D5B8]/12 space-y-2.5 max-h-[34vh] overflow-y-auto pr-0.5">
+        <div className={`mt-2 pt-2 border-t border-[#E6D5B8]/12 space-y-2 overflow-y-auto pr-0.5 ${compact ? 'max-h-[26dvh]' : 'max-h-[30dvh]'}`}>
           {/* Chest Unlocker CTA */}
           <button
             type="button"
@@ -489,9 +479,22 @@ export function CrabCompanionCard({
       )}
 
       {panel === 'VITALS' && (
-        <div className="mt-2.5 pt-2 border-t border-[#E6D5B8]/12 space-y-2 max-h-[28vh] overflow-y-auto pr-0.5">
-          <div className="text-[11px] text-[#E6D5B8]/80">
-            Favorita: <span className="text-[#FDE68A]">{crabInfo.favoriteFoodLabel.toLowerCase()}</span> · {crabInfo.bondPerk}
+        <div className={`mt-2 pt-2 border-t border-[#E6D5B8]/12 space-y-2 overflow-y-auto pr-0.5 ${compact ? 'max-h-[24dvh]' : 'max-h-[26dvh]'}`}>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[#E6D5B8]/80">
+            <span className="truncate">
+              Favorita: <span className="text-[#FDE68A]">{crabInfo.favoriteFoodLabel.toLowerCase()}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setNameDraft(crabInfo.name);
+                setRenaming(true);
+              }}
+              className="inline-flex items-center gap-1 text-[#E6D5B8]/75 hover:text-[#F7F1E5] cursor-pointer shrink-0"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>Renombrar</span>
+            </button>
           </div>
 
           <div className="space-y-1.5">
@@ -520,10 +523,6 @@ export function CrabCompanionCard({
               </div>
             ))}
           </div>
-
-          <p className="pt-1.5 border-t border-[#E6D5B8]/12 text-[11px] text-[#E6D5B8]/70 leading-snug">
-            {inspect.note}
-          </p>
         </div>
       )}
     </div>

@@ -8,23 +8,31 @@ interface TitleScreenProps {
   onOpenGuide: () => void;
   onOpenLog: () => void;
   logCount: number;
+  privacyOpen?: boolean;
+  onOpenPrivacy?: () => void;
+  onClosePrivacy?: () => void;
 }
 
-export function TitleScreen({ onStart, onContinue, onOpenGuide, onOpenLog, logCount }: TitleScreenProps) {
+export function TitleScreen({
+  onStart,
+  onContinue,
+  onOpenGuide,
+  onOpenLog,
+  logCount,
+  privacyOpen: controlledPrivacyOpen,
+  onOpenPrivacy,
+  onClosePrivacy,
+}: TitleScreenProps) {
   const [imgFailed, setImgFailed] = useState(false);
-  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [internalPrivacyOpen, setInternalPrivacyOpen] = useState(false);
+
+  const isPrivacyOpen = controlledPrivacyOpen ?? internalPrivacyOpen;
+  const openPrivacy = () => (onOpenPrivacy ? onOpenPrivacy() : setInternalPrivacyOpen(true));
+  const closePrivacy = () => (onClosePrivacy ? onClosePrivacy() : setInternalPrivacyOpen(false));
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0F2D33] select-none">
-      <button
-        type="button"
-        onClick={() => setPrivacyOpen(true)}
-        className="absolute top-3 right-3 sm:top-5 sm:right-6 z-20 px-3 py-1.5 min-h-[36px] rounded-md bg-[#0B2025]/70 hover:bg-[#173E46] border border-[#E6D5B8]/20 text-[#E6D5B8]/85 hover:text-[#F7F1E5] text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FDE68A]"
-      >
-        Privacidad
-      </button>
-
-      {privacyOpen && <PrivacyModal onClose={() => setPrivacyOpen(false)} />}
+      {isPrivacyOpen && <PrivacyModal onClose={closePrivacy} />}
       {!imgFailed ? (
         <img
           src={BACKDROP_URL}
@@ -47,12 +55,21 @@ export function TitleScreen({ onStart, onContinue, onOpenGuide, onOpenLog, logCo
       />
 
       <div className="relative z-10 h-full overflow-y-auto safe-pad">
-        <div className="min-h-full flex flex-col justify-between gap-6 max-w-3xl px-3 py-4 sm:px-6 sm:py-8 md:px-12 md:py-12">
-          <div className="text-xs sm:text-sm font-medium text-[#E6D5B8]/85 tracking-wide">
-            De terrario de cristal a santuario de estuario
+        <div className="min-h-full flex flex-col justify-between gap-4 sm:gap-6 max-w-4xl mx-auto px-2 py-2 sm:px-6 sm:py-6 md:px-10 md:py-10">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-xs sm:text-sm font-medium text-[#E6D5B8]/85 tracking-wide min-w-0">
+              De terrario de cristal a santuario de estuario
+            </div>
+            <button
+              type="button"
+              onClick={openPrivacy}
+              className="px-3 py-1.5 min-h-[36px] rounded-md bg-[#0B2025]/70 hover:bg-[#173E46] border border-[#E6D5B8]/20 text-[#E6D5B8]/85 hover:text-[#F7F1E5] text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FDE68A]"
+            >
+              Privacidad
+            </button>
           </div>
 
-          <div className="space-y-4 sm:space-y-6 max-w-xl my-auto">
+          <div className="space-y-3.5 sm:space-y-5 max-w-xl my-auto">
             {/* Bespoke inline SVG title lockup */}
             <svg
               viewBox="0 0 540 132"

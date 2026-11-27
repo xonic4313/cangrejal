@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowUpRight, Gem, X } from 'lucide-react';
-import { HABITAT_TIERS, MAP_LEVEL_INFO, SHOP_CATALOG, SPECIES_GUIDE } from '../game/speciesInfo';
+import { HABITAT_TIERS, MAP_LEVEL_INFO, SHOP_CATALOG } from '../game/speciesInfo';
 import type { HabitatTier, HudSnapshot, MapLevel, ShopItemId, ShopItemState } from '../game/types';
 
 interface ShopModalProps {
@@ -11,29 +11,19 @@ interface ShopModalProps {
   onClose: () => void;
 }
 
-type ShopTab = 'ALL' | 'HABITAT' | 'ESPECIE' | 'EQUIPO' | 'IMPULSO';
+type ShopTab = 'ALL' | 'HABITAT' | 'EQUIPO' | 'IMPULSO';
 
 const SHOP_TABS: { id: ShopTab; label: string }[] = [
   { id: 'ALL', label: 'Todo' },
   { id: 'HABITAT', label: 'Recinto' },
-  { id: 'ESPECIE', label: 'Especies' },
   { id: 'EQUIPO', label: 'Equipo' },
   { id: 'IMPULSO', label: 'Impulsos' },
 ];
 
 const CATEGORY_LABEL: Record<string, string> = {
   EXPANSION: 'Expansión',
-  ESPECIE: 'Fauna costera',
   EQUIPO: 'Equipo del santuario',
   IMPULSO: 'Impulso temporal',
-};
-
-const ADOPT_SPECIES: Partial<Record<ShopItemId, keyof typeof SPECIES_GUIDE>> = {
-  ADOPT_GHOST: 'GHOST',
-  ADOPT_MANGROVE: 'MANGROVE_TREE',
-  ADOPT_DECORATOR: 'DECORATOR',
-  ADOPT_BLUE: 'BLUE_ESTUARY',
-  ADOPT_COCONUT: 'COCONUT',
 };
 
 export function ShopModal({ hud, onBuy, onAdvanceHabitat, getItemState, onClose }: ShopModalProps) {
@@ -62,7 +52,7 @@ export function ShopModal({ hud, onBuy, onAdvanceHabitat, getItemState, onClose 
 
   const visibleGroups =
     tab === 'ALL'
-      ? (['IMPULSO', 'EQUIPO', 'ESPECIE'] as const)
+      ? (['IMPULSO', 'EQUIPO'] as const)
       : tab === 'HABITAT'
       ? ([] as const)
       : ([tab] as const);
@@ -79,7 +69,7 @@ export function ShopModal({ hud, onBuy, onAdvanceHabitat, getItemState, onClose 
 
       <aside
         aria-label="Tienda del recinto y expansión"
-        className="pointer-events-auto w-full sm:max-w-lg h-full flex flex-col bg-[#0F2D33]/96 backdrop-blur-md sm:border-l border-[#E6D5B8]/20 text-[#F7F1E5] shadow-2xl"
+        className="pointer-events-auto w-full sm:max-w-lg h-full flex flex-col bg-[#0E2A30]/98 sm:border-l border-[#E6D5B8]/20 text-[#F7F1E5] shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-4 sm:px-5 pb-3.5 border-b border-[#E6D5B8]/14 safe-drawer-pad-top">
@@ -201,12 +191,10 @@ export function ShopModal({ hud, onBuy, onAdvanceHabitat, getItemState, onClose 
 
           {visibleGroups.map((group) => (
             <div key={group} className="space-y-2.5">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#E6D5B8]/70">{CATEGORY_LABEL[group]}</h3>
+              <h3 className="text-xs font-semibold text-[#E6D5B8]/75">{CATEGORY_LABEL[group]}</h3>
               <div className="space-y-2.5">
                 {SHOP_CATALOG.filter((item) => item.category === group).map((item) => {
                   const state = getItemState(item.id);
-                  const sp = ADOPT_SPECIES[item.id];
-                  const discovered = sp ? hud.discoveredSpecies.includes(sp) : true;
                   const isPearl = state.currency === 'PERLAS';
                   return (
                     <div
@@ -214,14 +202,7 @@ export function ShopModal({ hud, onBuy, onAdvanceHabitat, getItemState, onClose 
                       className="rounded-lg bg-[#14373E]/85 border border-[#E6D5B8]/14 p-3.5 flex flex-col gap-2.5"
                     >
                       <div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#E6D5B8]/65">
-                          <span>{CATEGORY_LABEL[item.category]}</span>
-                          {sp && (
-                            <span className={discovered ? 'text-[#86EFAC]' : 'text-[#F9A8D4]'}>
-                              {discovered ? 'Descubierta' : `Nueva · +${SPECIES_GUIDE[sp].pearlReward} Perlas`}
-                            </span>
-                          )}
-                        </div>
+                        <div className="text-[11px] text-[#E6D5B8]/65">{CATEGORY_LABEL[item.category]}</div>
                         <div className="mt-0.5 text-sm font-semibold text-[#F7F1E5]">{item.title}</div>
                         <p className="mt-1 text-xs text-[#E6D5B8]/85 leading-relaxed">{item.description}</p>
                       </div>
@@ -229,7 +210,7 @@ export function ShopModal({ hud, onBuy, onAdvanceHabitat, getItemState, onClose 
                         type="button"
                         disabled={state.disabled}
                         onClick={() => handleBuy(item.id)}
-                        className={`w-full px-4 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`w-full px-3 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors text-center leading-tight ${
                           state.disabled
                             ? 'bg-[#1D434B] text-[#E6D5B8]/45 cursor-not-allowed'
                             : isPearl

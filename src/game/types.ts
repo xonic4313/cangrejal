@@ -61,6 +61,32 @@ export interface Quest {
   doneTimer: number;
 }
 
+export type DailyMissionKind =
+  | 'FEED_CRABS'
+  | 'CLEAN_HABITATS'
+  | 'CARE_CRABS'
+  | 'MIST_SUBSTRATE'
+  | 'CARRY_WATER'
+  | 'DIG_SPOTS';
+
+export interface DailyMission {
+  id: string;
+  kind: DailyMissionKind;
+  title: string;
+  description: string;
+  target: number;
+  progress: number;
+  rewardNacar: number;
+  completed: boolean;
+}
+
+export interface DailyMissionsSnapshot {
+  day: number;
+  missions: DailyMission[];
+  completedCount: number;
+  totalCount: number;
+}
+
 export interface CrabStats {
   foodsEaten: number;
   timesPetted: number;
@@ -103,6 +129,9 @@ export interface CrabRosterEntry {
   customGlaze?: string | null;
   customAccessory?: CrabAccessory;
   customAura?: CrabAura;
+  evolutionBranch?: EvolutionBranch;
+  evolutionTier?: EvolutionTier;
+  moltCount?: number;
 }
 
 export interface GameCounters {
@@ -129,7 +158,7 @@ export type HabitatMode = 'TERRARIUM' | 'BEACH';
 
 export type EvolutionBranch = 'NONE' | 'ARMORED' | 'AMPHIBIOUS' | 'AGILE';
 export type EvolutionFocus = 'AUTO' | 'ARMORED' | 'AMPHIBIOUS' | 'AGILE';
-export type EvolutionTier = 0 | 1 | 2;
+export type EvolutionTier = 0 | 1 | 2 | 3;
 
 export type CosmeticRarity = 'COMUN' | 'RARO' | 'EPICO' | 'LEGENDARIO';
 
@@ -162,11 +191,6 @@ export type TerrariumStyleId =
 
 export type ShopItemId =
   | 'EXPAND_MAP'
-  | 'ADOPT_GHOST'
-  | 'ADOPT_MANGROVE'
-  | 'ADOPT_BLUE'
-  | 'ADOPT_DECORATOR'
-  | 'ADOPT_COCONUT'
   | 'UPGRADE_SHOVEL'
   | 'MIST_SPRINKLER'
   | 'CALCIUM_ROCK'
@@ -255,7 +279,13 @@ export interface Crab {
   swimPhase?: number;
   waterPitch?: number;
   entrySplashCd?: number;
+  arrivalTimer?: number;
+  arrivalDuration?: number;
+  arrivalDelay?: number;
+  arrivalSource?: CrabArrivalSource;
 }
+
+export type CrabArrivalSource = 'PURCHASE' | 'EXPEDITION' | 'WILD_TIDE' | 'EXCAVATION' | 'HATCH' | 'TRANSFER';
 
 export type BurrowKind = 'REST' | 'MOLT' | 'TRAPPED' | 'ABANDONED';
 
@@ -463,11 +493,61 @@ export interface CrabLogEntry {
   timestamp: number;
 }
 
+export type SpecialEventKind =
+  | 'EXCEPTIONAL_TIDE'
+  | 'BIRTH'
+  | 'STORM'
+  | 'HEAT_WAVE'
+  | 'COASTAL_SIGHTING'
+  | 'PREDATOR'
+  | 'EVOLUTION';
+
+export interface SpecialEventNotice {
+  id: string;
+  kind: SpecialEventKind;
+  title: string;
+  detail: string;
+  actionTarget?: 'EXPEDITION' | 'EVOLUTION' | 'LOG' | 'CRAB';
+  targetCrabId?: string;
+  createdAt: number;
+}
+
 export interface EvolutionStats {
   focus: EvolutionFocus;
   unlockedNodes: string[];
-  branchCounts: Record<'ARMORED' | 'AMPHIBIOUS' | 'AGILE', { tier1: number; tier2: number }>;
+  branchCounts: Record<'ARMORED' | 'AMPHIBIOUS' | 'AGILE', { tier1: number; tier2: number; tier3: number }>;
   eligibleForBoost: number;
+  synergyBonusPct: number;
+}
+
+export type ExpeditionBiomeId = 'MARSH' | 'DUNES' | 'REEF' | 'PALM_GROVE';
+export type ExpeditionBaitId = 'NONE' | 'ALGAE' | 'FRUIT_CALCIUM';
+
+export interface ExpeditionCandidate {
+  id: string;
+  name: string;
+  species: CrabSpecies;
+  sex: 'M' | 'F';
+  stage: LifeStage;
+  personality: Personality;
+  favoriteFood: FoodKind;
+  bond: number;
+  calcium: number;
+  growthProgress: number;
+  passiveNacar: number;
+  sightingNote: string;
+  isNewSpecies: boolean;
+}
+
+export interface ExpeditionState {
+  status: 'IDLE' | 'IN_PROGRESS' | 'READY';
+  kind: 'EXPEDITION' | 'COASTAL_SIGHTING';
+  biomeId: ExpeditionBiomeId;
+  baitId: ExpeditionBaitId;
+  remainingSec: number;
+  totalSec: number;
+  candidates: ExpeditionCandidate[];
+  completedCount: number;
 }
 
 export interface HudSnapshot {
@@ -526,6 +606,7 @@ export interface HudSnapshot {
   gameOverReason: string | null;
   roster: CrabRosterEntry[];
   quests: Quest[];
+  dailyMissions: DailyMissionsSnapshot;
   counters: GameCounters;
   moldCount: number;
   rottenCount: number;
@@ -534,6 +615,8 @@ export interface HudSnapshot {
   carryingName: string | null;
   achievements: AchievementsSnapshot;
   inventory: InventorySnapshot;
+  expedition: ExpeditionState;
+  specialEvents: SpecialEventNotice[];
 }
 
 export interface StoredCrab {

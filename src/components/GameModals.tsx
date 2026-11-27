@@ -75,6 +75,80 @@ export function PrivacyModal({ onClose }: PrivacyModalProps) {
   );
 }
 
+interface ConfirmModalProps {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: 'primary' | 'danger';
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+export function ConfirmModal({
+  title,
+  description,
+  confirmLabel = 'Confirmar',
+  cancelLabel = 'Cancelar',
+  tone = 'primary',
+  onConfirm,
+  onCancel,
+}: ConfirmModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#061418]/80 backdrop-blur-sm safe-pad"
+      onClick={onCancel}
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-modal-title"
+        aria-describedby="confirm-modal-desc"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-xl bg-[#0F2D33] border border-[#E6D5B8]/25 p-5 sm:p-6 text-[#F7F1E5] shadow-2xl"
+      >
+        <h2 id="confirm-modal-title" className="font-display text-lg sm:text-xl font-bold text-[#F7F1E5]">
+          {title}
+        </h2>
+        <p id="confirm-modal-desc" className="mt-2 text-sm leading-relaxed text-[#E6D5B8]/90">
+          {description}
+        </p>
+        <div className="mt-5 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#173E46] hover:bg-[#1E4F59] text-[#E6D5B8] font-medium text-sm transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`min-h-[44px] px-5 py-2 rounded-lg font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap ${
+              tone === 'danger'
+                ? 'bg-[#DC2626] hover:bg-[#EF4444] text-[#FFFDF9]'
+                : 'bg-[#D95D39] hover:bg-[#E26C4A] text-[#FFFDF9]'
+            }`}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface PauseModalProps {
   onResume: () => void;
   onRestart: () => void;

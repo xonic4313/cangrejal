@@ -90,6 +90,18 @@ class SoundEngine {
     this.ambienceMaster.gain.setTargetAtTime(target, this.ctx.currentTime, 0.25);
   }
 
+  public suspend() {
+    if (this.ctx && this.ctx.state === 'running') {
+      this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  public resume() {
+    if (!this.muted && this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
   private createPinkNoiseBuffer(ctx: AudioContext, seconds = 6): AudioBuffer {
     const len = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
