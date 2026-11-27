@@ -17,10 +17,9 @@ import { buildInitialAchievementsSnapshot } from './game/achievements';
 import { soundEngine } from './game/audio';
 import { buildDailyMissionsSnapshot, createDailyMissionsState } from './game/dailyMissions';
 import { createInitialExpeditionState } from './game/expedition';
+import { getPlayerSetting, loadMutedPreference, MUTE_STORAGE_KEY, parseTutorialStep, setPlayerSetting, TUTORIAL_STORAGE_KEY } from './game/playerPreferences';
 import { CrabEcosystemEngine, clearSavedGame, hasSavedGame } from './game/simulation';
 import type { DecorKind, EvolutionFocus, FoodKind, GameState, HabitatMode, HudSnapshot, ShopItemId, ToolId, WeatherType } from './game/types';
-
-const TUTORIAL_STORAGE_KEY = 'cangrejal_tutorial_v2';
 
 const INITIAL_HUD: HudSnapshot = {
   day: 1,
@@ -117,12 +116,7 @@ const INITIAL_HUD: HudSnapshot = {
 };
 
 function loadTutorialStep(): number {
-  try {
-    const raw = window.localStorage.getItem(TUTORIAL_STORAGE_KEY);
-    return raw === null ? 0 : Number(raw) || 0;
-  } catch {
-    return 0;
-  }
+  return parseTutorialStep(getPlayerSetting(TUTORIAL_STORAGE_KEY), TUTORIAL_STEPS.length);
 }
 
 function detectTouchEnvironment(): boolean {
@@ -158,7 +152,7 @@ export default function App() {
   const [activeTool, setActiveTool] = useState<ToolId>('OBSERVE');
   const [activeFoodKind, setActiveFoodKind] = useState<FoodKind>('DETRITUS');
   const [activeDecorKind, setActiveDecorKind] = useState<DecorKind>('CORAL');
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(loadMutedPreference);
   const [saveExists, setSaveExists] = useState(() => hasSavedGame());
   const [tutorialStep, setTutorialStep] = useState(() => loadTutorialStep());
   const [shopOpened, setShopOpened] = useState(false);
@@ -169,6 +163,14 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<CrabEcosystemEngine | null>(null);
   const gameStateRef = useRef<GameState>(gameState);
+  const selectedInspectRef = useRef(hud.selectedInspect);
+
+  useEffect(() => { selectedInspectRef.current = hud.selectedInspect; }, [hud.selectedInspect]);
+
+  useEffect(() => {
+    if (soundEngine.isMuted() !== muted) soundEngine.setMuted(muted);
+    setPlayerSetting(MUTE_STORAGE_KEY, muted ? '1' : '0');
+  }, [muted]);
 
   const unlockOpen = gameState === 'PLAYING' && !!hud.pendingUnlockSpecies;
   const chestRewardOpen = gameState === 'PLAYING' && (chestOpen || !!hud.inventory.pendingChestReward);
@@ -269,8 +271,9 @@ export default function App() {
 
     const handleVisibility = () => {
       if (document.hidden) {
-        engine.handlePointerUp();
+        engine.handlePointerLeave();
         soundEngine.suspend();
+        engine.setPaused(true);
         if (gameStateRef.current !== 'TITLE_MENU') {
           engine.saveGame();
           setSaveExists(hasSavedGame());
@@ -295,6 +298,7 @@ export default function App() {
     window.visualViewport?.addEventListener('resize', syncEnvironmentAndResize);
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleUnload);
     mq?.addEventListener?.('change', handleMq);
 
     return () => {
@@ -305,6 +309,7 @@ export default function App() {
       window.visualViewport?.removeEventListener('resize', syncEnvironmentAndResize);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleUnload);
       mq?.removeEventListener?.('change', handleMq);
       engine.destroy();
       engineRef.current = null;
@@ -315,6 +320,7 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     const paused = gameState !== 'PLAYING' || guideOpen || unlockOpen || confirmDialog !== null;
+    engine.setRenderEnabled(gameState !== 'TITLE_MENU');
     engine.setPaused(paused);
     if (paused && gameState !== 'TITLE_MENU' && gameState !== 'GAME_OVER') {
       engine.saveGame();
@@ -335,22 +341,22 @@ export default function App() {
     if (step && step.done(hud, { shopOpened })) {
       const next = tutorialStep + 1;
       setTutorialStep(next);
-      try {
-        window.localStorage.setItem(TUTORIAL_STORAGE_KEY, String(next));
-      } catch {
-        // ignore
-      }
+      setPlayerSetting(TUTORIAL_STORAGE_KEY, String(next));
       soundEngine.playDiscovery();
     }
   }, [hud, tutorialStep, shopOpened, gameState]);
 
   const skipTutorial = useCallback(() => {
     setTutorialStep(TUTORIAL_STEPS.length);
-    try {
-      window.localStorage.setItem(TUTORIAL_STORAGE_KEY, String(TUTORIAL_STEPS.length));
-    } catch {
-      // ignore
+    setPlayerSetting(TUTORIAL_STORAGE_KEY, String(TUTORIAL_STEPS.length));
+  }, []);
+
+  const resetIncompleteTutorial = useCallback(() => {
+    if (loadTutorialStep() < TUTORIAL_STEPS.length) {
+      setTutorialStep(0);
+      setPlayerSetting(TUTORIAL_STORAGE_KEY, '0');
     }
+    setShopOpened(false);
   }, []);
 
   const handleSelectTool = useCallback((tool: ToolId) => {
@@ -397,11 +403,14 @@ export default function App() {
       engine.resize();
       engine.activeTool = 'OBSERVE';
       engine.setTimeScale(1);
+      engine.saveGame();
+      setSaveExists(hasSavedGame());
     }
+    resetIncompleteTutorial();
     setActiveTool('OBSERVE');
     closeAllPanels();
     setGameState('PLAYING');
-  }, []);
+  }, [resetIncompleteTutorial]);
 
   const handleStart = useCallback(() => {
     soundEngine.unlock();
@@ -420,6 +429,9 @@ export default function App() {
       clearSavedGame();
       setSaveExists(false);
       engine.resetWorld(true, false);
+      engine.saveGame();
+      setSaveExists(hasSavedGame());
+      resetIncompleteTutorial();
       setNoticeMessage('No se pudo cargar la partida guardada. Se inició un santuario nuevo.');
     }
     engine.resize();
@@ -427,7 +439,7 @@ export default function App() {
     setActiveTool('OBSERVE');
     closeAllPanels();
     setGameState('PLAYING');
-  }, []);
+  }, [resetIncompleteTutorial]);
 
   const handleRestart = useCallback(() => {
     soundEngine.unlock();
@@ -436,11 +448,15 @@ export default function App() {
       engine.resetWorld(true, true);
       engine.resize();
       engine.activeTool = 'OBSERVE';
+      engine.setTimeScale(1);
+      engine.saveGame();
+      setSaveExists(hasSavedGame());
     }
+    resetIncompleteTutorial();
     setActiveTool('OBSERVE');
     closeAllPanels();
     setGameState('PLAYING');
-  }, []);
+  }, [resetIncompleteTutorial]);
 
   const handleContinueFree = useCallback(() => {
     soundEngine.unlock();
@@ -451,13 +467,9 @@ export default function App() {
   }, []);
 
   const handleToggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      soundEngine.setMuted(next);
-      if (!next) soundEngine.unlock();
-      return next;
-    });
-  }, []);
+    if (muted) soundEngine.unlock();
+    setMuted(!muted);
+  }, [muted]);
 
   const handleBuyShopItem = useCallback((itemId: ShopItemId) => {
     if (!engineRef.current) return { ok: false, message: 'Motor no disponible.' };
@@ -667,8 +679,9 @@ export default function App() {
       if (!active) return;
       const engine = engineRef.current;
       if (!isActive) {
-        engine?.handlePointerUp();
+        engine?.handlePointerLeave();
         soundEngine.suspend();
+        engine?.setPaused(true);
         if (engine && gameStateRef.current !== 'TITLE_MENU') {
           engine.saveGame();
           setSaveExists(hasSavedGame());
@@ -740,7 +753,7 @@ export default function App() {
       }
       const current = gameStateRef.current;
       if (current === 'PLAYING') {
-        if (hud.selectedInspect) {
+        if (selectedInspectRef.current) {
           engineRef.current?.clearSelection();
           return;
         }
@@ -765,7 +778,7 @@ export default function App() {
         void h.remove();
       }
     };
-  }, [confirmDialog, privacyOpen, chestRewardOpen, unlockOpen, guideOpen, expeditionOpen, evolutionOpen, logOpen, inventoryOpen, shopOpen, zenMode, hud.selectedInspect]);
+  }, [confirmDialog, privacyOpen, chestRewardOpen, unlockOpen, guideOpen, expeditionOpen, evolutionOpen, logOpen, inventoryOpen, shopOpen, zenMode]);
 
   const cursorClass = hud.carryingName
     ? 'cursor-grabbing'
@@ -846,7 +859,7 @@ export default function App() {
             !evolutionOpen &&
             !unlockOpen &&
             confirmDialog === null ? (
-              <TutorialCoach stepIndex={tutorialStep} onSkip={skipTutorial} compact={viewport.height <= 500} />
+              <TutorialCoach stepIndex={tutorialStep} onSkip={skipTutorial} compact={viewport.height <= 500} isTouch={isTouch} />
             ) : undefined
           }
           onToggleZenMode={() => setZenMode((v) => !v)}

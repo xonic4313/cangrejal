@@ -67,4 +67,5 @@ O copia el `app-debug.apk` al móvil e instálalo manualmente.
 ## Notas
 
 - El progreso se guarda en `localStorage` del WebView (persistente entre sesiones).
-- Las fuentes se cargan desde Google Fonts; si el móvil está sin conexión se usan las fuentes del sistema.
+- Las fuentes se empaquetan con la aplicación. No dependen de Google Fonts ni de una conexión.
+- Antes de generar una entrega, ejecuta `npm run check`. Consulta [la lista de preparación para Play Store](docs/PLAY_RELEASE.md).

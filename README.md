@@ -1,20 +1,26 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Cangrejal — Santuario Costero
 
-# Run and deploy your AI Studio app
+Simulador relajante de un ecosistema costero. Cuida una colonia de cangrejos, explora hábitats, descubre especies y personaliza tu santuario.
 
-This contains everything you need to run your app locally.
+## Desarrollo
 
-View your app in AI Studio: https://ai.studio/apps/19735f58-d9a8-4646-a0e2-c7e2833aba3a
+Requiere Node.js 22 o posterior y npm.
 
-## Run Locally
+```bash
+npm ci
+npm run dev
+```
 
-**Prerequisites:**  Node.js
+El juego no requiere una clave de API ni cuenta de inicio de sesión. Las partidas y preferencias se guardan localmente en el dispositivo.
 
+## Verificación
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+```bash
+npm run check
+```
+
+Este comando verifica TypeScript, ejecuta las pruebas del motor y genera la distribución web.
+
+## Android
+
+Consulta [README-ANDROID.md](README-ANDROID.md) y [la preparación para Google Play](docs/PLAY_RELEASE.md).

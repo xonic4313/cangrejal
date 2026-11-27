@@ -381,6 +381,8 @@ export class CrabEcosystemEngine {
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private paused = true;
+  private renderEnabled = true;
+  private lastRenderedAt = 0;
 
   private viewScale = 1;
   private viewOffsetX = 0;
@@ -1825,6 +1827,12 @@ export class CrabEcosystemEngine {
     }
   }
 
+  /** The title artwork covers the entire canvas; drawing the ecosystem there wastes battery. */
+  public setRenderEnabled(enabled: boolean) {
+    this.renderEnabled = enabled;
+    if (enabled) this.lastRenderedAt = 0;
+  }
+
   public setFreeMode(enabled: boolean) {
     this.freeMode = enabled;
     this.emitHud();
@@ -1854,7 +1862,11 @@ export class CrabEcosystemEngine {
         this.locatePing.life -= dt;
         if (this.locatePing.life <= 0) this.locatePing = null;
       }
-      this.render();
+      // Keep menus responsive but avoid running the expensive renderer at 60/120 fps while paused.
+      if (this.renderEnabled && (!this.paused || now - this.lastRenderedAt >= 100)) {
+        this.render();
+        this.lastRenderedAt = now;
+      }
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
@@ -9115,7 +9127,7 @@ export class CrabEcosystemEngine {
     const isHovered = this.pointerInside && this.activeTool === 'OBSERVE' && dist(this.pointerX, this.pointerY, c.x, c.y) < 32;
     const showTag = c.isFavorite || c.behavior === 'CARRIED' || isSelected || isHovered;
     if (showTag) {
-      ctx.font = '600 11.5px "Plus Jakarta Sans", sans-serif';
+      ctx.font = '600 11.5px "Plus Jakarta Sans Variable", sans-serif';
       ctx.textAlign = 'center';
       const label = `${c.isFavorite ? '★ ' : ''}${c.name}`;
       const ty = 18 * sc + 9;
@@ -9175,14 +9187,14 @@ export class CrabEcosystemEngine {
         break;
       case 'ZZZ':
         ctx.fillStyle = '#C4B5FD';
-        ctx.font = '700 9px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '700 9px "Plus Jakarta Sans Variable", sans-serif';
         ctx.fillText('z', -2.5, 1.5);
-        ctx.font = '700 7px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '700 7px "Plus Jakarta Sans Variable", sans-serif';
         ctx.fillText('z', 2.8, -2.5);
         break;
       case 'ALERT':
         ctx.fillStyle = '#FDE68A';
-        ctx.font = '800 12px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '800 12px "Plus Jakarta Sans Variable", sans-serif';
         ctx.fillText('!', 0, 1);
         break;
       case 'THIRST':
@@ -9201,7 +9213,7 @@ export class CrabEcosystemEngine {
         break;
       case 'NOTE':
         ctx.fillStyle = '#FDE68A';
-        ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '700 11px "Plus Jakarta Sans Variable", sans-serif';
         ctx.fillText('♪', 0, 1);
         break;
       case 'ANGRY':
@@ -10421,7 +10433,7 @@ export class CrabEcosystemEngine {
 
   private renderNotes(ctx: CanvasRenderingContext2D) {
     ctx.save();
-    ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
+    ctx.font = '600 13px "Plus Jakarta Sans Variable", sans-serif';
     ctx.textAlign = 'center';
     for (const n of this.notes) {
       const alpha = Math.min(1, (1 - n.life / n.maxLife) * 1.6);
@@ -10544,7 +10556,7 @@ export class CrabEcosystemEngine {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+      ctx.font = '600 12px "Plus Jakarta Sans Variable", sans-serif';
       const label = this.hoveredHint.label;
       const tw = ctx.measureText(label).width + 16;
       const tx = clamp(x + 14, 10, WORLD_W - tw - 10);

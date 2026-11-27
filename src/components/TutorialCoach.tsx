@@ -57,9 +57,20 @@ interface TutorialCoachProps {
   stepIndex: number;
   onSkip: () => void;
   compact?: boolean;
+  isTouch?: boolean;
 }
 
-export function TutorialCoach({ stepIndex, onSkip, compact = false }: TutorialCoachProps) {
+const TOUCH_INSTRUCTIONS: Record<string, string> = {
+  inspect: 'Selecciona Observar en la barra inferior y toca un cangrejo para conocerlo.',
+  pet: 'Toca de nuevo al cangrejo seleccionado para limpiar sus branquias y ganar corazones.',
+  carry: 'Mantén el dedo sobre un cangrejo y deslízalo hasta la poza. Suéltalo en el agua.',
+  rescue: 'Selecciona Excavar y toca la madriguera con el anillo ámbar para rescatar al atrapado.',
+  feed: 'Selecciona Alimentar y toca el suelo cerca de los cangrejos. Su comida favorita mejora el vínculo.',
+  balance: 'Usa Rociar para hidratar y Excavar para airear el suelo y limpiar hongos.',
+  shop: 'Abre Acciones y entra a Tienda. Completa misiones para ganar nácar y perlas.',
+};
+
+export function TutorialCoach({ stepIndex, onSkip, compact = false, isTouch = false }: TutorialCoachProps) {
   const step = TUTORIAL_STEPS[stepIndex];
   if (!step) return null;
   return (
@@ -89,7 +100,7 @@ export function TutorialCoach({ stepIndex, onSkip, compact = false }: TutorialCo
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <p className="mt-0.5 text-[11px] text-[#E6D5B8]/88 leading-snug">{step.body}</p>
+            <p className="mt-0.5 text-[11px] text-[#E6D5B8]/88 leading-snug">{isTouch ? TOUCH_INSTRUCTIONS[step.id] ?? step.body : step.body}</p>
           </div>
         </div>
       </div>

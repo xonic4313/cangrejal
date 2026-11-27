@@ -93,7 +93,7 @@ export function TitleScreen({
                 x="92"
                 y="64"
                 fill="#F7F1E5"
-                fontFamily="Fraunces, Georgia, serif"
+                fontFamily="Fraunces Variable, Georgia, serif"
                 fontWeight="700"
                 fontSize="60"
                 letterSpacing="-0.02em"
@@ -104,7 +104,7 @@ export function TitleScreen({
                 x="95"
                 y="100"
                 fill="#E6D5B8"
-                fontFamily="Plus Jakarta Sans, sans-serif"
+                fontFamily="Plus Jakarta Sans Variable, sans-serif"
                 fontWeight="500"
                 fontSize="20"
                 letterSpacing="0.06em"
@@ -114,10 +114,15 @@ export function TitleScreen({
             </svg>
 
             <p className="text-sm sm:text-base md:text-lg leading-relaxed text-[#F7F1E5]/92 max-w-lg">
-              Cada cangrejo tiene nombre, personalidad y su propia historia. Gánate su confianza, cárgalos, aliméntalos
-              con su comida favorita y protégelos de hongos, sequías y aves, mientras tu colonia pasa del terrario de
-              cristal al estuario abierto.
+              Crea un santuario vivo. Cuida a tus cangrejos, descubre especies y evoluciona tu colonia desde un pequeño
+              terrario hasta un estuario abierto.
             </p>
+
+            <div className="flex flex-wrap gap-1.5 text-[11px] sm:text-xs font-semibold" aria-label="Características del juego">
+              {['Cuida tu colonia', 'Descubre especies', 'Explora y evoluciona'].map((feature) => (
+                <span key={feature} className="px-2.5 py-1 rounded-full border border-[#E6D5B8]/30 bg-[#0B2025]/75 text-[#E6D5B8]">{feature}</span>
+              ))}
+            </div>
 
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1">
               {onContinue && (
@@ -138,7 +143,7 @@ export function TitleScreen({
                     : 'bg-[#D95D39] hover:bg-[#E26C4A] text-[#FFFDF9]'
                 }`}
               >
-                {onContinue ? 'Nueva partida' : 'Iniciar santuario'}
+                {onContinue ? 'Nueva partida' : 'Crear mi santuario'}
               </button>
 
               <div className="grid grid-cols-2 sm:flex items-center gap-2.5 sm:gap-3">

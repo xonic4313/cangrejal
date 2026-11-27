@@ -50,6 +50,10 @@ export function PrivacyModal({ onClose }: PrivacyModalProps) {
           Cangrejal: Santuario Costero guarda tu partida únicamente en tu dispositivo (localStorage) y no recopila datos
           personales.
         </p>
+        <p className="mt-3 text-sm leading-relaxed text-[#E6D5B8]/90">
+          No requiere cuenta ni incorpora publicidad o analítica de terceros. Puedes eliminar los datos locales desde
+          los ajustes de almacenamiento de Android. Los enlaces externos se rigen por sus propias políticas.
+        </p>
         <p className="mt-3 text-sm text-[#E6D5B8]/90">
           Contacto:{' '}
           <a
